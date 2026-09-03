@@ -46,6 +46,8 @@ def _run(
         input=stdin,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=30,
     )
@@ -56,7 +58,7 @@ def _files(workspace: Path) -> dict[str, str]:
     if not base.exists():
         return {}
     return {
-        str(path.relative_to(base)): hashlib.sha256(path.read_bytes()).hexdigest()
+        str(path.relative_to(base)).replace("\\", "/"): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(base.rglob("*"))
         if path.is_file()
     }

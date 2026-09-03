@@ -97,6 +97,8 @@ def _run_hook(
         cwd=project_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         env={**os.environ, "MST_SESSION_ID": TEST_SESSION_ID},
     )

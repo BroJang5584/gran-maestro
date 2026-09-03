@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -147,7 +148,7 @@ def _decode_with_documented_contract(encoded: str) -> subprocess.CompletedProces
     env = os.environ.copy()
     env["MST_CONTEXT_B64"] = encoded
     return subprocess.run(
-        ["python3", "-c", _documented_decoder()],
+        [sys.executable, "-c", _documented_decoder()],
         env=env,
         capture_output=True,
         check=False,

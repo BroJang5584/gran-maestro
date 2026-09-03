@@ -71,6 +71,8 @@ def _run_hook(workspace: Path, payload: dict | str) -> subprocess.CompletedProce
         input=stdin,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         env=env,
     )
