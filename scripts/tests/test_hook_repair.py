@@ -3,10 +3,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import pty
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
+
+if os.name == "nt":
+    pytest.skip("requires POSIX pty/termios", allow_module_level=True)
+
+import pty
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

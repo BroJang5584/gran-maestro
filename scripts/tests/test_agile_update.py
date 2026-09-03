@@ -303,7 +303,7 @@ def test_agile_update_completed_blocked_by_active_worktree(agile_repo: Path) -> 
     assert result.returncode != 0
     assert "pending_reqs=[]" in result.stderr
     assert "active_worktrees=[" in result.stderr
-    assert str(worktree_path) in result.stderr
+    assert json.dumps([str(worktree_path)], ensure_ascii=False) in result.stderr
     assert _read_session(agile_repo)["status"] == "active"
     events = _read_events(agile_repo)
     assert events[-1]["event"] == "agile.update.blocked"

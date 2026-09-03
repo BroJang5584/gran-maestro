@@ -82,7 +82,7 @@ def _validate(doc: dict) -> list[dict]:
         if "reference_context" in common:
             errors.append({
                 "path": "common.reference_context",
-                "reason": "inline long body is forbidden — use common.reference_context_file instead (DSC-059)",
+                "reason": "inline long body is forbidden - use common.reference_context_file instead (DSC-059)",
             })
 
     tasks = doc.get("tasks")
@@ -121,7 +121,7 @@ def _validate(doc: dict) -> list[dict]:
             if "\n" in ask:
                 errors.append({
                     "path": f"{task_path}.ask",
-                    "reason": "ask contains newline — use ask_file for multi-line content",
+                    "reason": "ask contains newline - use ask_file for multi-line content",
                 })
             if ask.count('"') >= 3:
                 errors.append({
@@ -131,7 +131,7 @@ def _validate(doc: dict) -> list[dict]:
             if "```" in ask:
                 errors.append({
                     "path": f"{task_path}.ask",
-                    "reason": "ask contains code fence — use ask_file instead",
+                    "reason": "ask contains code fence - use ask_file instead",
                 })
 
     return errors

@@ -56,7 +56,7 @@ def cmd_agile_update(args):
                 worktree_text = str(worktree_path)
                 agi_match = meta_data.get("agi_id") == agi_id
                 try:
-                    relative_text = str(worktree_path.relative_to(_common.BASE_DIR))
+                    relative_text = worktree_path.relative_to(_common.BASE_DIR).as_posix()
                 except ValueError:
                     relative_text = ""
                 path_match = relative_text.startswith(f"worktrees/{agi_id}/sprint-")

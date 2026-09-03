@@ -4,6 +4,7 @@ import os
 import json
 import stat
 import subprocess
+import sys
 import threading
 import time
 from collections import Counter
@@ -79,6 +80,15 @@ def _workspace(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 def _stub_binary(tmp_path: Path, provider: str, marker: Path) -> Path:
+    if os.name == "nt":
+        binary = tmp_path / f"{provider}.cmd"
+        binary.write_text(
+            "@echo off\n"
+            f"echo %* > \"{marker}\"\n"
+            "echo external result\n",
+            encoding="utf-8",
+        )
+        return binary
     binary = tmp_path / provider
     binary.write_text(
         "#!/bin/sh\n"
@@ -447,15 +457,29 @@ def test_external_adapter_releases_lifecycle_lock_while_provider_runs(tmp_path: 
     workspace, base, prompt = _workspace(tmp_path)
     started = tmp_path / "started"
     release = tmp_path / "release"
-    binary = tmp_path / "codex"
-    binary.write_text(
-        "#!/bin/sh\n"
-        f"touch {started}\n"
-        f"while [ ! -f {release} ]; do sleep 0.05; done\n"
-        "printf done\n",
-        encoding="utf-8",
-    )
-    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    if os.name == "nt":
+        binary = tmp_path / "codex.cmd"
+        binary.write_text(
+            "@echo off\n"
+            f"echo started > \"{started}\"\n"
+            ":wait\n"
+            f"if exist \"{release}\" goto done\n"
+            "timeout /t 1 /nobreak >nul\n"
+            "goto wait\n"
+            ":done\n"
+            "echo done\n",
+            encoding="utf-8",
+        )
+    else:
+        binary = tmp_path / "codex"
+        binary.write_text(
+            "#!/bin/sh\n"
+            f"touch {started}\n"
+            f"while [ ! -f {release} ]; do sleep 0.05; done\n"
+            "printf done\n",
+            encoding="utf-8",
+        )
+        binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
     result: dict = {}
     output = tmp_path / "lock.out"
     prepared = start_external_attempt(
@@ -618,15 +642,32 @@ def test_external_state_never_persists_prompt_argv_or_raw_secret_stderr(tmp_path
     secret = "sk-super-secret-token-123456"
     prompt.write_text(f"use credential {secret}", encoding="utf-8")
     stdin_marker = tmp_path / "stdin.txt"
-    binary = tmp_path / "codex"
-    binary.write_text(
-        "#!/bin/sh\n"
-        f"cat > {stdin_marker}\n"
-        f"printf 'TOKEN={secret} password=hunter2' >&2\n"
-        "printf done\n",
-        encoding="utf-8",
-    )
-    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    if os.name == "nt":
+        stub = tmp_path / "codex-stub.py"
+        stub.write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            f"Path({json.dumps(str(stdin_marker))}).write_bytes(sys.stdin.buffer.read())\n"
+            f"print({json.dumps(f'TOKEN={secret} password=hunter2')}, file=sys.stderr, end='')\n"
+            "print('done', end='')\n",
+            encoding="utf-8",
+        )
+        binary = tmp_path / "codex.cmd"
+        binary.write_text(
+            "@echo off\n"
+            f"\"{sys.executable}\" \"{stub}\" %*\n",
+            encoding="utf-8",
+        )
+    else:
+        binary = tmp_path / "codex"
+        binary.write_text(
+            "#!/bin/sh\n"
+            f"cat > {stdin_marker}\n"
+            f"printf 'TOKEN={secret} password=hunter2' >&2\n"
+            "printf done\n",
+            encoding="utf-8",
+        )
+        binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
     output = tmp_path / "secret-safe.out"
     prepared = start_external_attempt(
         base_dir=base,
@@ -951,9 +992,13 @@ def test_existing_external_attempt_rejects_remaining_binding_swaps(
 def test_public_external_adapter_empty_output_is_terminal_failure(tmp_path: Path) -> None:
     workspace, base, prompt = _workspace(tmp_path)
     output = tmp_path / "empty-public.out"
-    binary = tmp_path / "codex-empty"
-    binary.write_text("#!/bin/sh\ncat >/dev/null\nexit 0\n", encoding="utf-8")
-    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    if os.name == "nt":
+        binary = tmp_path / "codex-empty.cmd"
+        binary.write_text("@echo off\nexit /b 0\n", encoding="utf-8")
+    else:
+        binary = tmp_path / "codex-empty"
+        binary.write_text("#!/bin/sh\ncat >/dev/null\nexit 0\n", encoding="utf-8")
+        binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
     prepared = start_external_attempt(
         base_dir=base,
         task_id="external-empty-public",

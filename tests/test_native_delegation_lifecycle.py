@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -535,7 +536,15 @@ def test_delegation_lifecycle_cli_emits_json_and_preserves_native_truth(tmp_path
     assert claim_payload["claim_token"] is None
     claim_token_file = Path(claim_payload["claim_token_file"])
     assert claim_token_file.is_file()
-    assert claim_token_file.stat().st_mode & 0o077 == 0
+    if os.name == "nt":
+        assert native_delegation_mod._windows_private_acl_is_restricted(
+            claim_token_file.parent, directory=True
+        )
+        assert native_delegation_mod._windows_private_acl_is_restricted(
+            claim_token_file, directory=False
+        )
+    else:
+        assert claim_token_file.stat().st_mode & 0o077 == 0
 
     claim_replay = _run_mst(
         workspace,

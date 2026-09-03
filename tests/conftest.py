@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
 
 @pytest.fixture(autouse=True, scope="session")
-def _run_guarded_hooks_from_plugin_cache(tmp_path_factory: pytest.TempPathFactory) -> None:
+def _run_guarded_hooks_from_plugin_cache(request: pytest.FixtureRequest) -> None:
     """Rewrite test-only `bash <mst-hook>` calls to a plugin cache shaped path.
 
     T01 added a production guard that intentionally fail-opens when hooks are run
@@ -18,10 +22,39 @@ def _run_guarded_hooks_from_plugin_cache(tmp_path_factory: pytest.TempPathFactor
     project `hooks/` directories. This wrapper keeps those tests exercising the
     hook body without weakening the production guard.
     """
-    wrapper_dir = tmp_path_factory.mktemp("hook-bash-wrapper")
-    cache_root = tmp_path_factory.mktemp("hook-plugin-cache")
-    wrapper_path = wrapper_dir / "bash"
-    wrapper_path.write_text(
+    # Keep the generated cache path short enough for Windows junctions. The
+    # pytest basetemp path can already consume most of MAX_PATH before the
+    # required `.claude/plugins/cache/...` suffix is appended.
+    wrapper_dir = Path(tempfile.mkdtemp(prefix="mst-hook-wrapper-"))
+    cache_root = Path(tempfile.mkdtemp(prefix="mst-hook-cache-"))
+    if os.name == "nt":
+        real_bash = shutil.which("bash.exe")
+        if not real_bash:
+            for candidate in (
+                Path(os.environ.get("ProgramFiles", r"C:\\Program Files")) / "Git" / "bin" / "bash.exe",
+                Path(os.environ.get("ProgramFiles", r"C:\\Program Files")) / "Git" / "usr" / "bin" / "bash.exe",
+            ):
+                if candidate.is_file():
+                    real_bash = str(candidate)
+                    break
+        if not real_bash:
+            pytest.skip("Bash-based hook tests require Git Bash or MSYS2 on Windows", allow_module_level=True)
+
+        runner = Path(__file__).resolve().parents[1] / "scripts" / "tests" / "portable_bash_runner.py"
+        wrapper_path = wrapper_dir / "bash.cmd"
+        wrapper_path.write_text(
+            "@echo off\r\n"
+            f'"{sys.executable}" "{runner}" --real-bash "{real_bash}" --cache-root "{cache_root}" %*\r\n'
+            "exit /b %errorlevel%\r\n",
+            encoding="utf-8",
+        )
+        python3_shim = wrapper_dir / "python3"
+        python3_shim.write_text("#!/usr/bin/env bash\nexec python \"$@\"\n", encoding="utf-8")
+        python3_shim.chmod(0o755)
+        os.environ["MST_TEST_BASH_WRAPPER"] = str(wrapper_path)
+    else:
+        wrapper_path = wrapper_dir / "bash"
+        wrapper_path.write_text(
         f"""#!/bin/bash
 set -euo pipefail
 
@@ -77,7 +110,52 @@ fi
 
 exec "$real_bash" "$@"
 """,
-        encoding="utf-8",
-    )
-    wrapper_path.chmod(0o755)
+            encoding="utf-8",
+        )
+        wrapper_path.chmod(0o755)
     os.environ["PATH"] = f"{wrapper_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+    if os.name != "nt":
+        return
+
+    # CreateProcess does not resolve a bare `bash` to a `.cmd` file on
+    # Windows. Rewrite subprocess calls at the pytest boundary so legacy
+    # tests using `subprocess.run(["bash", ...])` use the same real Git Bash
+    # bridge as tests that resolve the executable explicitly.
+    patcher = pytest.MonkeyPatch()
+    original_popen = subprocess.Popen
+
+    def portable_popen(*popen_args, **popen_kwargs):
+        def rewrite(command):
+            if isinstance(command, (list, tuple)) and command:
+                if str(command[0]).lower() in {"bash", "bash.exe"}:
+                    return [
+                        str(sys.executable),
+                        str(runner),
+                        "--real-bash",
+                        str(real_bash),
+                        "--cache-root",
+                        str(cache_root),
+                        *command[1:],
+                    ]
+            return command
+
+        if popen_args:
+            original_command = popen_args[0]
+            rewritten_command = rewrite(original_command)
+            if rewritten_command is not original_command:
+                env = dict(popen_kwargs.get("env") or os.environ)
+                env["MST_TEST_ORIGINAL_PARENT_PPID"] = str(os.getpid())
+                popen_kwargs["env"] = env
+            popen_args = (rewritten_command, *popen_args[1:])
+        elif "args" in popen_kwargs:
+            original_command = popen_kwargs["args"]
+            rewritten_command = rewrite(original_command)
+            if rewritten_command is not original_command:
+                env = dict(popen_kwargs.get("env") or os.environ)
+                env["MST_TEST_ORIGINAL_PARENT_PPID"] = str(os.getpid())
+                popen_kwargs["env"] = env
+            popen_kwargs["args"] = rewritten_command
+        return original_popen(*popen_args, **popen_kwargs)
+
+    patcher.setattr(subprocess, "Popen", portable_popen)
+    request.addfinalizer(patcher.undo)

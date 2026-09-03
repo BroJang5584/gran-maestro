@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -64,6 +65,19 @@ def _write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+def _bash_path(path: Path) -> str:
+    """Convert a Windows path to the form Git Bash uses for PATH entries."""
+    normalized = path.resolve().as_posix()
+    if os.name == "nt" and len(normalized) >= 2 and normalized[1] == ":":
+        return f"/{normalized[0].lower()}{normalized[2:]}"
+    return normalized
+
+
+def _windows_path(path: Path) -> str:
+    """Use forward slashes while preserving a Windows drive for Python."""
+    return path.resolve().as_posix()
+
+
 def _write_fake_mst(plugin_root: Path) -> None:
     mst_path = plugin_root / "scripts" / "mst.py"
     mst_path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +112,7 @@ def _write_fake_git(bin_dir: Path, git_log: Path) -> None:
     git_path.parent.mkdir(parents=True, exist_ok=True)
     git_path.write_text(
         f"""#!/usr/bin/env bash
-printf '%s\\n' "$*" >> {git_log}
+printf '%s\\n' "$*" >> {_bash_path(git_log)}
 if printf '%s' "$*" | grep -q 'REQ-BRANCH-FAIL'; then
   echo 'forced request branch delete failure' >&2
   exit 23
@@ -132,15 +146,19 @@ def _run_cleanup_driver(tmp_path: Path, driver: str) -> subprocess.CompletedProc
 
     _write_fake_mst(plugin_root)
     _write_fake_git(bin_dir, git_log)
+    if os.name == "nt":
+        python3_shim = bin_dir / "python3"
+        python3_shim.write_text("#!/usr/bin/env bash\nexec python \"$@\"\n", encoding="utf-8")
+        python3_shim.chmod(0o755)
     script = (
         "set -euo pipefail\n"
         f"{_cleanup_helper_block()}\n"
-        f"PROJECT_ROOT={project_root!s}\n"
-        f"PLUGIN_ROOT={plugin_root!s}\n"
+        f"PROJECT_ROOT={_windows_path(project_root)}\n"
+        f"PLUGIN_ROOT={_windows_path(plugin_root)}\n"
         "REQ_ID=REQ-680\n"
         "export PROJECT_ROOT PLUGIN_ROOT REQ_ID\n"
-        f"PATH={bin_dir!s}:$PATH\n"
-        f"GIT_LOG={git_log!s}\n"
+        f"PATH={_bash_path(bin_dir)}:$PATH\n"
+        f"GIT_LOG={_windows_path(git_log)}\n"
         "export GIT_LOG\n"
         f"{driver}\n"
     )

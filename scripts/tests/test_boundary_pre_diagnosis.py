@@ -7,6 +7,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PRE_TOOL_HOOK = REPO_ROOT / "hooks" / "mst-pre-tool-use.sh"
+TEST_MST_SESSION_ID = "MST-AGI-030-20260509T000000000Z-test0000"
 
 
 def init_git_project(root: Path) -> None:
@@ -34,6 +35,8 @@ def run_shell(cwd: Path, command: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["MST_PRE_TOOL_USE_SOURCE_ONLY"] = "1"
     env["MST_PRE_TOOL_USE_TEST_BOOTSTRAP"] = "1"
+    env["MST_SESSION_ID"] = TEST_MST_SESSION_ID
+    env["MST_POLICY_HOME"] = str(cwd / ".gran-maestro" / "policy")
     return subprocess.run(
         ["bash", "-lc", command],
         cwd=cwd,

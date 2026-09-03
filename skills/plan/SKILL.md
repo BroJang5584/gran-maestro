@@ -1377,7 +1377,7 @@ AskUserQuestion 선택지: **"A. 위 흐름으로 확정"** / **"B. 흐름 수�
    자동 체인 완료:
      request → approve → review → accept
    ```
-   생성된 REQ ID 또는 terminal success를 확인하지 못한 경우 이 완료 블록을 출력하지 않는다. blocker/failure 분기로 처리하고 `다음 단계 실행 명령:\n  /mst:list`를 fallback으로 출력한다. 위 블록 뒤에 추가 설명을 붙이지 않는다.
+   생성된 REQ ID 또는 terminal success를 확인하지 못한 경우 이 완료 블록을 출력하지 않는다. blocker/failure 분기로 처리하고 `다음 단계 실행 명령:\n  /mst:list`를 fallback으로 출력한다. 마지막 줄 뒤에 추가 설명, 인사, 요약을 붙이지 않는다.
 
 ## 출력 형식
 

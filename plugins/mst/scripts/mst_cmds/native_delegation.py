@@ -7,6 +7,8 @@ calling its native agent tool after a ``native_candidate`` result.
 """
 
 import argparse
+import os
+
 try:
     import fcntl
 except ImportError:
@@ -14,7 +16,23 @@ except ImportError:
 import hashlib
 import hmac
 import json
-import os
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _WINDOWS_KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _WINDOWS_KERNEL32.CreateMutexW.argtypes = [
+        wintypes.LPVOID,
+        wintypes.BOOL,
+        wintypes.LPCWSTR,
+    ]
+    _WINDOWS_KERNEL32.CreateMutexW.restype = wintypes.HANDLE
+    _WINDOWS_KERNEL32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _WINDOWS_KERNEL32.WaitForSingleObject.restype = wintypes.DWORD
+    _WINDOWS_KERNEL32.ReleaseMutex.argtypes = [wintypes.HANDLE]
+    _WINDOWS_KERNEL32.ReleaseMutex.restype = wintypes.BOOL
+    _WINDOWS_KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _WINDOWS_KERNEL32.CloseHandle.restype = wintypes.BOOL
 import re
 import secrets
 import signal
@@ -63,6 +81,423 @@ EXTERNAL_CLAIM_TTL = timedelta(minutes=15)
 NATIVE_SPAWN_CLAIM_TTL = timedelta(minutes=2)
 EXTERNAL_CANCEL_GRACE_SECONDS = 2.0
 EXTERNAL_CANCEL_POLL_SECONDS = 0.05
+
+if os.name == "nt":
+    _WINDOWS_ERROR_ALREADY_EXISTS = 183
+    _WINDOWS_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    _WINDOWS_DACL_SECURITY_INFORMATION = 0x00000004
+    _WINDOWS_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+    _WINDOWS_SECURITY_DESCRIPTOR_REVISION = 1
+    _WINDOWS_SECURITY_DESCRIPTOR_CONTROL_DACL_PROTECTED = 0x1000
+    _WINDOWS_SE_FILE_OBJECT = 1
+    _WINDOWS_TOKEN_QUERY = 0x0008
+    _WINDOWS_TOKEN_USER = 1
+    _WINDOWS_ACCESS_ALLOWED_ACE_TYPE = 0
+    _WINDOWS_CREATE_NEW = 1
+    _WINDOWS_FILE_ATTRIBUTE_NORMAL = 0x00000080
+    _WINDOWS_FILE_FLAG_WRITE_THROUGH = 0x80000000
+    _WINDOWS_MOVEFILE_REPLACE_EXISTING = 0x00000001
+    _WINDOWS_MOVEFILE_WRITE_THROUGH = 0x00000008
+
+    class _WindowsSecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("nLength", wintypes.DWORD),
+            ("lpSecurityDescriptor", ctypes.c_void_p),
+            ("bInheritHandle", wintypes.BOOL),
+        ]
+
+    class _WindowsSidAndAttributes(ctypes.Structure):
+        _fields_ = [
+            ("Sid", ctypes.c_void_p),
+            ("Attributes", wintypes.DWORD),
+        ]
+
+    class _WindowsTokenUser(ctypes.Structure):
+        _fields_ = [("User", _WindowsSidAndAttributes)]
+
+    class _WindowsAclHeader(ctypes.Structure):
+        _fields_ = [
+            ("AclRevision", wintypes.BYTE),
+            ("Sbz1", wintypes.BYTE),
+            ("AclSize", wintypes.WORD),
+            ("AceCount", wintypes.WORD),
+            ("Sbz2", wintypes.WORD),
+        ]
+
+    class _WindowsAceHeader(ctypes.Structure):
+        _fields_ = [
+            ("AceType", wintypes.BYTE),
+            ("AceFlags", wintypes.BYTE),
+            ("AceSize", wintypes.WORD),
+        ]
+
+    class _WindowsAccessAllowedAce(ctypes.Structure):
+        _fields_ = [
+            ("Header", _WindowsAceHeader),
+            ("Mask", wintypes.DWORD),
+            ("SidStart", wintypes.DWORD),
+        ]
+
+
+def _windows_current_user_sid() -> str:
+    if os.name != "nt":
+        raise RuntimeError("Windows security APIs are unavailable")
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(
+        kernel32.GetCurrentProcess(), _WINDOWS_TOKEN_QUERY, ctypes.byref(token)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        required = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, _WINDOWS_TOKEN_USER, None, 0, ctypes.byref(required))
+        if not required.value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        buffer = ctypes.create_string_buffer(required.value)
+        if not advapi32.GetTokenInformation(
+            token,
+            _WINDOWS_TOKEN_USER,
+            buffer,
+            required.value,
+            ctypes.byref(required),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        token_user = ctypes.cast(buffer, ctypes.POINTER(_WindowsTokenUser)).contents
+        sid_string = ctypes.c_void_p()
+        if not advapi32.ConvertSidToStringSidW(
+            token_user.User.Sid, ctypes.byref(sid_string)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.wstring_at(sid_string)
+        finally:
+            kernel32.LocalFree(sid_string)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _windows_private_security_descriptor(*, directory: bool) -> tuple[ctypes.c_void_p, set[str], _WindowsSecurityAttributes]:
+    sid = _windows_current_user_sid()
+    inherit_flags = "OICI" if directory else ""
+    sddl = (
+        "D:P"
+        f"(A;{inherit_flags};GA;;;{sid})"
+        f"(A;{inherit_flags};GA;;;SY)"
+        f"(A;{inherit_flags};GA;;;BA)"
+    )
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+    descriptor = ctypes.c_void_p()
+    descriptor_size = wintypes.DWORD()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl,
+        _WINDOWS_SECURITY_DESCRIPTOR_REVISION,
+        ctypes.byref(descriptor),
+        ctypes.byref(descriptor_size),
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    attributes = _WindowsSecurityAttributes(
+        ctypes.sizeof(_WindowsSecurityAttributes), descriptor, False
+    )
+    return descriptor, {sid, "S-1-5-18", "S-1-5-32-544"}, attributes
+
+
+def _windows_release_security_descriptor(descriptor: ctypes.c_void_p) -> None:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    if descriptor:
+        kernel32.LocalFree(descriptor)
+
+
+def _windows_apply_private_dacl(path: Path, descriptor: ctypes.c_void_p) -> None:
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.GetSecurityDescriptorDacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+    advapi32.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+    present = wintypes.BOOL()
+    defaulted = wintypes.BOOL()
+    dacl = ctypes.c_void_p()
+    if not advapi32.GetSecurityDescriptorDacl(
+        descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+    ) or not present.value or not dacl:
+        raise ctypes.WinError(ctypes.get_last_error())
+    result = advapi32.SetNamedSecurityInfoW(
+        str(path),
+        _WINDOWS_SE_FILE_OBJECT,
+        _WINDOWS_DACL_SECURITY_INFORMATION | _WINDOWS_PROTECTED_DACL_SECURITY_INFORMATION,
+        None,
+        None,
+        dacl,
+        None,
+    )
+    if result:
+        raise ctypes.WinError(result)
+
+
+def _windows_is_reparse_point(path: Path) -> bool:
+    if os.name != "nt":
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetFileAttributesW.restype = wintypes.DWORD
+    attributes = kernel32.GetFileAttributesW(str(path))
+    if attributes == 0xFFFFFFFF:
+        return False
+    return bool(attributes & 0x00000400)
+
+
+def _windows_private_acl_is_restricted(path: Path, *, directory: bool) -> bool:
+    if os.name != "nt" or not path.exists() or path.is_symlink() or _windows_is_reparse_point(path):
+        return False
+    if directory and not path.is_dir():
+        return False
+    if not directory and not path.is_file():
+        return False
+    allowed_sids = {_windows_current_user_sid(), "S-1-5-18", "S-1-5-32-544"}
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetSecurityDescriptorControl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.WORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetSecurityDescriptorControl.restype = wintypes.BOOL
+    advapi32.GetSecurityDescriptorDacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+    advapi32.GetAce.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetAce.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    owner = ctypes.c_void_p()
+    group = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    sacl = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    result = advapi32.GetNamedSecurityInfoW(
+        str(path),
+        _WINDOWS_SE_FILE_OBJECT,
+        _WINDOWS_DACL_SECURITY_INFORMATION,
+        ctypes.byref(owner),
+        ctypes.byref(group),
+        ctypes.byref(dacl),
+        ctypes.byref(sacl),
+        ctypes.byref(descriptor),
+    )
+    if result:
+        return False
+    try:
+        control = wintypes.WORD()
+        revision = wintypes.DWORD()
+        if not advapi32.GetSecurityDescriptorControl(
+            descriptor, ctypes.byref(control), ctypes.byref(revision)
+        ):
+            return False
+        if not control.value & _WINDOWS_SECURITY_DESCRIPTOR_CONTROL_DACL_PROTECTED:
+            return False
+        present = wintypes.BOOL()
+        defaulted = wintypes.BOOL()
+        if not advapi32.GetSecurityDescriptorDacl(
+            descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+        ) or not present.value or not dacl:
+            return False
+        acl = ctypes.cast(dacl, ctypes.POINTER(_WindowsAclHeader)).contents
+        seen_sids: set[str] = set()
+        for index in range(int(acl.AceCount)):
+            ace_address = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl, index, ctypes.byref(ace_address)):
+                return False
+            ace = ctypes.cast(ace_address, ctypes.POINTER(_WindowsAccessAllowedAce)).contents
+            if ace.Header.AceType != _WINDOWS_ACCESS_ALLOWED_ACE_TYPE:
+                return False
+            sid_address = ctypes.c_void_p(ctypes.addressof(ace) + 8)
+            sid_string = ctypes.c_void_p()
+            if not advapi32.ConvertSidToStringSidW(sid_address, ctypes.byref(sid_string)):
+                return False
+            try:
+                sid_value = ctypes.wstring_at(sid_string)
+            finally:
+                kernel32.LocalFree(sid_string)
+            if sid_value not in allowed_sids:
+                return False
+            seen_sids.add(sid_value)
+        return seen_sids == allowed_sids
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _windows_secure_private_directory(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and (path.is_symlink() or _windows_is_reparse_point(path)):
+        raise LifecycleConflict(f"private artifact directory must not be a reparse point: {path}")
+    descriptor, _allowed_sids, attributes = _windows_private_security_descriptor(directory=True)
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_WindowsSecurityAttributes)]
+        kernel32.CreateDirectoryW.restype = wintypes.BOOL
+        created = kernel32.CreateDirectoryW(str(path), ctypes.byref(attributes))
+        if not created and ctypes.get_last_error() != _WINDOWS_ERROR_ALREADY_EXISTS:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not path.is_dir() or path.is_symlink() or _windows_is_reparse_point(path):
+            raise LifecycleConflict(f"private artifact directory is not a real directory: {path}")
+        _windows_apply_private_dacl(path, descriptor)
+    finally:
+        _windows_release_security_descriptor(descriptor)
+    if not _windows_private_acl_is_restricted(path, directory=True):
+        raise LifecycleConflict(f"private artifact directory ACL is not restricted: {path}")
+
+
+def _windows_atomic_write_private_bytes(path: Path, content: bytes) -> dict[str, Any]:
+    _windows_secure_private_directory(path.parent)
+    # Keep the staging name short on Windows.  Repeating a long artifact name
+    # can push an otherwise valid target over MAX_PATH before the atomic move.
+    temp = path.with_name(f".mst-private-{os.getpid()}-{uuid.uuid4().hex}.tmp")
+    descriptor, _allowed_sids, attributes = _windows_private_security_descriptor(directory=False)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_WindowsSecurityAttributes),
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.WriteFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel32.WriteFile.restype = wintypes.BOOL
+    kernel32.FlushFileBuffers.argtypes = [wintypes.HANDLE]
+    kernel32.FlushFileBuffers.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.MoveFileExW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+    kernel32.MoveFileExW.restype = wintypes.BOOL
+    handle = None
+    try:
+        handle = kernel32.CreateFileW(
+            str(temp),
+            0x40000000,
+            0,
+            ctypes.byref(attributes),
+            _WINDOWS_CREATE_NEW,
+            _WINDOWS_FILE_ATTRIBUTE_NORMAL | _WINDOWS_FILE_FLAG_WRITE_THROUGH,
+            None,
+        )
+        if handle == _WINDOWS_INVALID_HANDLE_VALUE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if content:
+            buffer = ctypes.create_string_buffer(content)
+            written = wintypes.DWORD()
+            if not kernel32.WriteFile(
+                handle, buffer, len(content), ctypes.byref(written), None
+            ) or written.value != len(content):
+                raise ctypes.WinError(ctypes.get_last_error())
+        if not kernel32.FlushFileBuffers(handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+    except OSError as exc:
+        raise LifecycleConflict(f"cannot persist private lifecycle artifact: {exc}") from exc
+    finally:
+        if handle is not None and handle != _WINDOWS_INVALID_HANDLE_VALUE:
+            kernel32.CloseHandle(handle)
+        _windows_release_security_descriptor(descriptor)
+    try:
+        if not kernel32.MoveFileExW(
+            str(temp),
+            str(path),
+            _WINDOWS_MOVEFILE_REPLACE_EXISTING | _WINDOWS_MOVEFILE_WRITE_THROUGH,
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+    except OSError as exc:
+        raise LifecycleConflict(f"cannot publish private lifecycle artifact: {exc}") from exc
+    finally:
+        try:
+            temp.unlink()
+        except FileNotFoundError:
+            pass
+    if not _windows_private_acl_is_restricted(path, directory=False):
+        raise LifecycleConflict(f"private lifecycle artifact ACL is not restricted: {path}")
+    evidence = _file_evidence(path)
+    if not evidence or not evidence.get("exists"):
+        raise LifecycleConflict("private lifecycle artifact evidence is missing")
+    return evidence
 _EXTERNAL_EXEC_GATE_CODE = r"""
 import json
 import os
@@ -90,6 +525,46 @@ if not isinstance(argv, list) or not argv or not isinstance(provider_env, dict):
     os._exit(126)
 argv = [str(item) for item in argv]
 provider_env = {str(key): str(value) for key, value in provider_env.items()}
+os.execvpe(argv[0], argv, provider_env)
+"""
+
+_EXTERNAL_EXEC_WINDOWS_GATE_CODE = r"""
+import json
+import os
+import time
+
+control_path = os.environ.pop("MST_EXTERNAL_EXEC_GATE_PATH")
+config_path = os.environ.pop("MST_EXTERNAL_EXEC_CONFIG_PATH")
+try:
+    while True:
+        try:
+            with open(control_path, "rb") as handle:
+                token = handle.read()
+        except FileNotFoundError:
+            token = b""
+        if token == b"1":
+            break
+        time.sleep(0.02)
+    with open(config_path, "rb") as handle:
+        payload = json.load(handle)
+finally:
+    for path in (control_path, config_path):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+argv = payload.get("argv")
+provider_env = payload.get("env")
+if not isinstance(argv, list) or not argv or not isinstance(provider_env, dict):
+    os._exit(126)
+argv = [str(item) for item in argv]
+provider_env = {str(key): str(value) for key, value in provider_env.items()}
+if os.name == "nt" and argv[0].lower().endswith((".cmd", ".bat")):
+    import subprocess
+    command_line = subprocess.list2cmdline(argv)
+    comspec = provider_env.get("COMSPEC") or provider_env.get("ComSpec") or "cmd.exe"
+    completed = subprocess.run([comspec, "/d", "/s", "/c", command_line], env=provider_env)
+    os._exit(int(completed.returncode or 0))
 os.execvpe(argv[0], argv, provider_env)
 """
 
@@ -185,19 +660,44 @@ def native_state_path(base_dir: Path | str, task_id: str) -> Path:
 
 
 @contextmanager
+def _exclusive_file_lock(handle: Any):
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    elif os.name == "nt":
+        # Windows byte-range locks are process-scoped in a way that can report
+        # ``Resource deadlock avoided`` for concurrent threads.  A named
+        # kernel mutex gives threads and processes the same blocking semantics
+        # without modifying the protected file (history must remain valid NDJSON).
+        lock_key = hashlib.sha256(
+            str(Path(handle.name).resolve(strict=False)).encode("utf-8")
+        ).hexdigest()
+        mutex_name = f"Local\\GranMaestro-{lock_key}"
+        mutex = _WINDOWS_KERNEL32.CreateMutexW(None, False, mutex_name)
+        if not mutex:
+            raise ctypes.WinError(ctypes.get_last_error())
+        wait_result = _WINDOWS_KERNEL32.WaitForSingleObject(mutex, 0xFFFFFFFF)
+        if wait_result not in (0, 0x00000080):  # WAIT_OBJECT_0 / WAIT_ABANDONED
+            _WINDOWS_KERNEL32.CloseHandle(mutex)
+            raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        elif os.name == "nt":
+            _WINDOWS_KERNEL32.ReleaseMutex(mutex)
+            _WINDOWS_KERNEL32.CloseHandle(mutex)
+
+
+@contextmanager
 def _task_lock(base_dir: Path | str, task_id: str):
     base = _base_path(base_dir)
     lock_dir = base / "run" / ".locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_name = hashlib.sha256(_validate_task_id(task_id).encode("utf-8")).hexdigest()[:32]
     with (lock_dir / f"{lock_name}.lock").open("a+", encoding="utf-8") as handle:
-        if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
+        with _exclusive_file_lock(handle):
             yield
-        finally:
-            if fcntl is not None:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 @contextmanager
@@ -207,13 +707,8 @@ def _bridge_lock(base_dir: Path | str, task_id: str):
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_name = hashlib.sha256(_validate_task_id(task_id).encode("utf-8")).hexdigest()[:32]
     with (lock_dir / f"{lock_name}.bridge.lock").open("a+", encoding="utf-8") as handle:
-        if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
+        with _exclusive_file_lock(handle):
             yield
-        finally:
-            if fcntl is not None:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 @contextmanager
@@ -221,13 +716,8 @@ def _worktree_lease_lock(base_dir: Path | str):
     lock_dir = _base_path(base_dir) / "run" / ".locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
     with (lock_dir / "worktree-leases.lock").open("a+", encoding="utf-8") as handle:
-        if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
+        with _exclusive_file_lock(handle):
             yield
-        finally:
-            if fcntl is not None:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _load_state(base_dir: Path | str, task_id: str) -> dict[str, Any] | None:
@@ -259,6 +749,8 @@ def _atomic_save(path: Path, payload: dict[str, Any]) -> None:
 def _atomic_write_private_bytes(path: Path, content: bytes) -> dict[str, Any]:
     """Write an immutable private artifact without following symlinks."""
 
+    if os.name == "nt":
+        return _windows_atomic_write_private_bytes(path, content)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     fd: int | None = None
@@ -289,9 +781,117 @@ def _atomic_write_private_bytes(path: Path, content: bytes) -> dict[str, Any]:
     return evidence
 
 
+def _windows_external_parent_stat(path: Path) -> os.stat_result:
+    """Return a real Windows output parent without using POSIX dirfds."""
+
+    parent = path.parent
+    if parent.is_symlink() or _windows_is_reparse_point(parent) or not parent.is_dir():
+        raise LifecycleConflict("external output parent is not a directory")
+    try:
+        parent_stat = os.stat(parent, follow_symlinks=False)
+    except OSError as exc:
+        raise LifecycleConflict(f"external output parent cannot be verified: {exc}") from exc
+    if not stat.S_ISDIR(parent_stat.st_mode):
+        raise LifecycleConflict("external output parent is not a directory")
+    return parent_stat
+
+
+def _windows_external_target_stat(path: Path, *, missing_ok: bool) -> os.stat_result | None:
+    try:
+        target_stat = path.lstat()
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise LifecycleConflict("external output disappeared after claim")
+    except OSError as exc:
+        raise LifecycleConflict(f"external output cannot be inspected: {exc}") from exc
+    if path.is_symlink() or _windows_is_reparse_point(path):
+        raise LifecycleConflict("external output must not be a reparse point")
+    if not stat.S_ISREG(target_stat.st_mode):
+        raise LifecycleConflict("external output must be a regular file")
+    if int(target_stat.st_nlink) != 1:
+        raise LifecycleConflict("external output target must not be hard-linked")
+    return target_stat
+
+
+def _windows_truncate_external_output_for_claim(path: Path) -> dict[str, Any]:
+    """Windows equivalent of the POSIX dirfd-relative fresh-inode claim."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    parent_stat = _windows_external_parent_stat(path)
+    existing_stat = _windows_external_target_stat(path, missing_ok=True)
+    output_fd: int | None = None
+    temp = path.parent / f".mst-claim-{os.getpid()}-{uuid.uuid4().hex}.tmp"
+    replaced = False
+    try:
+        if existing_stat is not None:
+            flags = os.O_RDWR
+            if hasattr(os, "O_BINARY"):
+                flags |= os.O_BINARY
+            output_fd = os.open(path, flags)
+            validated_stat = os.fstat(output_fd)
+            if (
+                not stat.S_ISREG(validated_stat.st_mode)
+                or int(validated_stat.st_nlink) != 1
+                or int(existing_stat.st_dev) != int(validated_stat.st_dev)
+                or int(existing_stat.st_ino) != int(validated_stat.st_ino)
+            ):
+                raise LifecycleConflict("external output identity changed during claim")
+            os.close(output_fd)
+            output_fd = None
+
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        output_fd = os.open(temp, flags, 0o600)
+        output_stat = os.fstat(output_fd)
+        if not stat.S_ISREG(output_stat.st_mode) or int(output_stat.st_nlink) != 1:
+            raise LifecycleConflict("external output claim stage is not a private regular file")
+        os.fsync(output_fd)
+        os.close(output_fd)
+        output_fd = None
+        os.replace(temp, path)
+        replaced = True
+        path_stat = _windows_external_target_stat(path, missing_ok=False)
+        assert path_stat is not None
+        if (
+            int(path_stat.st_dev) != int(output_stat.st_dev)
+            or int(path_stat.st_ino) != int(output_stat.st_ino)
+        ):
+            raise LifecycleConflict("external output identity changed while binding fresh claim inode")
+        return {
+            "path": str(path),
+            "exists": True,
+            "hash": "sha256:" + hashlib.sha256(b"").hexdigest(),
+            "version": f"{output_stat.st_size}:{output_stat.st_mtime_ns}",
+            "size": 0,
+            "device": int(output_stat.st_dev),
+            "inode": int(output_stat.st_ino),
+            "parent_device": int(parent_stat.st_dev),
+            "parent_inode": int(parent_stat.st_ino),
+            "link_count": int(output_stat.st_nlink),
+            "fresh_inode": True,
+            "kind": "regular_file",
+        }
+    except LifecycleConflict:
+        raise
+    except OSError as exc:
+        raise LifecycleConflict(f"external output is not safely writable: {exc}") from exc
+    finally:
+        if output_fd is not None:
+            os.close(output_fd)
+        if not replaced:
+            try:
+                temp.unlink()
+            except FileNotFoundError:
+                pass
+
+
 def _truncate_external_output_for_claim(path: Path) -> dict[str, Any]:
     """Bind a fresh empty inode without truncating any pre-existing target."""
 
+    if os.name == "nt":
+        return _windows_truncate_external_output_for_claim(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     dir_flags = os.O_RDONLY
     if hasattr(os, "O_DIRECTORY"):
@@ -397,6 +997,69 @@ def _read_fd_bytes(fd: int) -> bytes:
         chunks.append(chunk)
 
 
+def _windows_external_output_evidence(
+    path: Path,
+    claim_baseline: dict[str, Any],
+    *,
+    require_baseline_inode: bool,
+) -> dict[str, Any]:
+    """Read and validate output using Windows path APIs.
+
+    Python on Windows does not support opening a directory as a POSIX-style
+    dirfd, so the Windows branch binds the parent and target identities around
+    an ordinary file descriptor instead.
+    """
+
+    parent_stat = _windows_external_parent_stat(path)
+    if (
+        int(claim_baseline.get("parent_device") or -1) != int(parent_stat.st_dev)
+        or int(claim_baseline.get("parent_inode") or -1) != int(parent_stat.st_ino)
+    ):
+        raise LifecycleConflict("external output parent identity changed after claim")
+    path_stat = _windows_external_target_stat(path, missing_ok=False)
+    assert path_stat is not None
+    output_fd: int | None = None
+    try:
+        flags = os.O_RDONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        output_fd = os.open(path, flags)
+        output_stat = os.fstat(output_fd)
+        if (
+            not stat.S_ISREG(output_stat.st_mode)
+            or int(output_stat.st_nlink) != 1
+            or int(path_stat.st_dev) != int(output_stat.st_dev)
+            or int(path_stat.st_ino) != int(output_stat.st_ino)
+        ):
+            raise LifecycleConflict("external output identity changed after claim")
+        if require_baseline_inode and (
+            int(claim_baseline.get("device") or -1) != int(output_stat.st_dev)
+            or int(claim_baseline.get("inode") or -1) != int(output_stat.st_ino)
+        ):
+            raise LifecycleConflict("external output identity changed after claim")
+        content = _read_fd_bytes(output_fd)
+        return {
+            "path": str(path),
+            "exists": True,
+            "hash": "sha256:" + hashlib.sha256(content).hexdigest(),
+            "version": f"{output_stat.st_size}:{output_stat.st_mtime_ns}",
+            "size": int(output_stat.st_size),
+            "device": int(output_stat.st_dev),
+            "inode": int(output_stat.st_ino),
+            "parent_device": int(parent_stat.st_dev),
+            "parent_inode": int(parent_stat.st_ino),
+            "link_count": int(output_stat.st_nlink),
+            "kind": "regular_file",
+        }
+    except LifecycleConflict:
+        raise
+    except OSError as exc:
+        raise LifecycleConflict(f"external output identity cannot be verified: {exc}") from exc
+    finally:
+        if output_fd is not None:
+            os.close(output_fd)
+
+
 def _external_output_evidence(
     path: Path,
     claim_baseline: dict[str, Any],
@@ -404,6 +1067,13 @@ def _external_output_evidence(
     require_baseline_inode: bool,
 ) -> dict[str, Any]:
     """Read output through a bound parent dirfd and reject identity changes."""
+
+    if os.name == "nt":
+        return _windows_external_output_evidence(
+            path,
+            claim_baseline,
+            require_baseline_inode=require_baseline_inode,
+        )
 
     dir_flags = os.O_RDONLY
     if hasattr(os, "O_DIRECTORY"):
@@ -429,6 +1099,8 @@ def _external_output_evidence(
         if int(path_stat.st_nlink) != 1:
             raise LifecycleConflict("external output gained an unsafe hard link after claim")
         flags = os.O_RDONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
         if hasattr(os, "O_NONBLOCK"):
             flags |= os.O_NONBLOCK
         if hasattr(os, "O_NOFOLLOW"):
@@ -475,6 +1147,8 @@ def _open_claimed_external_output_fd(
 ) -> int:
     fd = -1
     flags = os.O_RDWR
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
     if hasattr(os, "O_NONBLOCK"):
         flags |= os.O_NONBLOCK
     if hasattr(os, "O_NOFOLLOW"):
@@ -548,6 +1222,72 @@ def _publish_external_output_to_claimed_fd(
     return after
 
 
+def _windows_atomic_publish_external_output(
+    path: Path,
+    content: bytes,
+    claim_baseline: dict[str, Any],
+) -> dict[str, Any]:
+    """Publish output atomically without POSIX-only directory descriptors."""
+
+    _windows_external_output_evidence(path, claim_baseline, require_baseline_inode=True)
+    parent_stat = _windows_external_parent_stat(path)
+    if (
+        int(claim_baseline.get("parent_device") or -1) != int(parent_stat.st_dev)
+        or int(claim_baseline.get("parent_inode") or -1) != int(parent_stat.st_ino)
+    ):
+        raise LifecycleConflict("external output parent identity changed before publish")
+
+    temp = path.parent / f".mst-publish-{os.getpid()}-{uuid.uuid4().hex}.tmp"
+    temp_fd: int | None = None
+    replaced = False
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        temp_fd = os.open(temp, flags, 0o600)
+        view = memoryview(content)
+        while view:
+            written = os.write(temp_fd, view)
+            if written <= 0:
+                raise OSError("short write while publishing external output")
+            view = view[written:]
+        os.fsync(temp_fd)
+        temp_stat = os.fstat(temp_fd)
+        if not stat.S_ISREG(temp_stat.st_mode) or int(temp_stat.st_nlink) != 1:
+            raise LifecycleConflict("external output publish stage is not a regular file")
+        os.close(temp_fd)
+        temp_fd = None
+        _windows_external_output_evidence(path, claim_baseline, require_baseline_inode=True)
+        os.replace(temp, path)
+        replaced = True
+        evidence = _windows_external_output_evidence(
+            path,
+            claim_baseline,
+            require_baseline_inode=False,
+        )
+        if (
+            int(evidence.get("device") or -1) != int(temp_stat.st_dev)
+            or int(evidence.get("inode") or -1) != int(temp_stat.st_ino)
+            or evidence.get("hash") != "sha256:" + hashlib.sha256(content).hexdigest()
+        ):
+            raise LifecycleConflict("external output publish evidence does not match staged bytes")
+        evidence["atomic_replace"] = True
+        evidence["published_at"] = _now_iso()
+        return evidence
+    except LifecycleConflict:
+        raise
+    except OSError as exc:
+        raise LifecycleConflict(f"external output could not be atomically published: {exc}") from exc
+    finally:
+        if temp_fd is not None:
+            os.close(temp_fd)
+        if not replaced:
+            try:
+                temp.unlink()
+            except FileNotFoundError:
+                pass
+
+
 def _atomic_publish_external_output(
     path: Path,
     content: bytes,
@@ -559,6 +1299,9 @@ def _atomic_publish_external_output(
     provider never receives this pathname, and the temporary filename is not
     persisted or exposed to the child process.
     """
+
+    if os.name == "nt":
+        return _windows_atomic_publish_external_output(path, content, claim_baseline)
 
     _external_output_evidence(path, claim_baseline, require_baseline_inode=True)
     dir_flags = os.O_RDONLY
@@ -713,12 +1456,9 @@ def _append_history(base_dir: Path | str, payload: dict[str, Any], event: str) -
         "provider_reap_evidence": payload.get("provider_reap_evidence"),
     }
     with path.open("a", encoding="utf-8") as handle:
-        if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        handle.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
-        handle.flush()
-        if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        with _exclusive_file_lock(handle):
+            handle.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+            handle.flush()
 
 
 def _file_evidence(path_value: Path | str | None) -> dict[str, Any] | None:
@@ -2898,6 +3638,40 @@ def heartbeat_external_attempt(
 
 
 def _external_process_start_time(pid: int) -> str:
+    if os.name == "nt":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+        ]
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return ""
+        try:
+            creation = wintypes.FILETIME()
+            exit_time = wintypes.FILETIME()
+            kernel_time = wintypes.FILETIME()
+            user_time = wintypes.FILETIME()
+            if not kernel32.GetProcessTimes(
+                handle,
+                ctypes.byref(creation),
+                ctypes.byref(exit_time),
+                ctypes.byref(kernel_time),
+                ctypes.byref(user_time),
+            ):
+                return ""
+            ticks = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
+            return f"win:{ticks}"
+        finally:
+            kernel32.CloseHandle(handle)
     stat_path = Path("/proc") / str(pid) / "stat"
     try:
         text = stat_path.read_text(encoding="utf-8")
@@ -2924,6 +3698,28 @@ def _external_process_start_time(pid: int) -> str:
 
 
 def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = wintypes.DWORD()
+            return (
+                bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)))
+                and exit_code.value == 259
+            )
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -2936,6 +3732,8 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _process_group_alive(pgid: int) -> bool:
+    if os.name == "nt":
+        return _pid_alive(pgid)
     try:
         os.killpg(pgid, 0)
         return True
@@ -2945,6 +3743,13 @@ def _process_group_alive(pgid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def _signal_process_group(pgid: int, signum: int) -> None:
+    if os.name == "nt":
+        os.kill(pgid, signum)
+    else:
+        os.killpg(pgid, signum)
 
 
 def _external_cancel_grace_seconds() -> float:
@@ -3065,7 +3870,7 @@ def release_external_provider_exec(
     provider_pid: int,
     provider_pgid: int,
     provider_pid_start_time: str,
-    gate_write_fd: int,
+    gate_write_fd: int | str,
     idempotency_key: str,
 ) -> dict[str, Any]:
     """Linearize provider exec after attachment and before cancellation can commit."""
@@ -3077,11 +3882,28 @@ def release_external_provider_exec(
         owner_pid = int(claim_owner_pid)
         child_pid = int(provider_pid)
         child_pgid = int(provider_pgid)
-        control_fd = int(gate_write_fd)
     except (TypeError, ValueError) as exc:
         raise LifecycleConflict("external provider exec release requires numeric identities") from exc
+    control_fd: int | None = None
+    control_path: Path | None = None
+    if os.name == "nt":
+        control_path = Path(str(gate_write_fd)).resolve(strict=False)
+        if not control_path.name:
+            raise LifecycleConflict("external provider exec release control path is unavailable")
+    else:
+        try:
+            control_fd = int(gate_write_fd)
+        except (TypeError, ValueError) as exc:
+            raise LifecycleConflict("external provider exec release requires numeric identities") from exc
     incoming_start = str(provider_pid_start_time or "").strip()
-    if owner_pid <= 0 or child_pid <= 0 or child_pgid <= 0 or control_fd < 0 or not incoming_start:
+    if (
+        owner_pid <= 0
+        or child_pid <= 0
+        or child_pgid <= 0
+        or (control_fd is not None and control_fd < 0)
+        or control_path is not None and not control_path.name
+        or not incoming_start
+    ):
         raise LifecycleConflict("external provider exec release identity is incomplete")
 
     with _worktree_lease_lock(base_dir), _task_lock(base_dir, task_id):
@@ -3141,7 +3963,12 @@ def release_external_provider_exec(
             ) from exc
 
         try:
-            written = os.write(control_fd, b"1")
+            if control_path is not None:
+                _atomic_write_private_bytes(control_path, b"1")
+                written = 1
+            else:
+                assert control_fd is not None
+                written = os.write(control_fd, b"1")
         except OSError as exc:
             raise LifecycleConflict(f"external provider exec gate release failed: {exc}") from exc
         if written != 1:
@@ -3241,6 +4068,15 @@ def _provider_identity_matches(
 ) -> tuple[bool, str]:
     if not _pid_alive(provider_pid):
         return (not _process_group_alive(provider_pgid), "provider_gone")
+    if os.name == "nt":
+        current_start = _external_process_start_time(provider_pid)
+        if not provider_pid_start_time or not current_start:
+            return False, "provider_start_identity_unverifiable"
+        if current_start != provider_pid_start_time:
+            return False, "provider_start_identity_mismatch"
+        if int(provider_pgid) != int(provider_pid):
+            return False, "provider_group_identity_mismatch"
+        return True, "provider_identity_match"
     try:
         current_pgid = os.getpgid(provider_pid)
     except ProcessLookupError:
@@ -3292,7 +4128,7 @@ def _terminate_external_provider_group(
     term_error: str | None = None
     kill_error: str | None = None
     try:
-        os.killpg(provider_pgid, signal.SIGTERM)
+        _signal_process_group(provider_pgid, signal.SIGTERM)
         term_sent = True
     except ProcessLookupError:
         pass
@@ -3303,7 +4139,7 @@ def _terminate_external_provider_group(
         time.sleep(EXTERNAL_CANCEL_POLL_SECONDS)
     if _process_group_alive(provider_pgid):
         try:
-            os.killpg(provider_pgid, signal.SIGKILL)
+            _signal_process_group(provider_pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
             kill_sent = True
         except ProcessLookupError:
             pass
@@ -4049,7 +4885,16 @@ def _atomic_write_runtime_bytes(path: Path, content: bytes) -> dict[str, Any]:
 def _temporary_stage_bytes(handle: Any) -> bytes:
     try:
         size = int(os.fstat(handle.fileno()).st_size)
-        return os.pread(handle.fileno(), size, 0) if size > 0 else b""
+        if size <= 0:
+            return b""
+        if hasattr(os, "pread"):
+            return os.pread(handle.fileno(), size, 0)
+        position = handle.tell()
+        try:
+            handle.seek(0)
+            return handle.read(size)
+        finally:
+            handle.seek(position)
     except OSError as exc:
         raise LifecycleConflict(f"external anonymous output stage cannot be read: {exc}") from exc
 
@@ -4185,7 +5030,7 @@ def run_external_adapter(
     stderr_stage: Any = None
     protected_output_patterns: tuple[bytes, ...] = ()
     gate_read_fd: int | None = None
-    gate_write_fd: int | None = None
+    gate_write_fd: int | str | None = None
     claimed_output_fd: int | None = None
     private_resources: dict[str, Any] = {}
     observed_signals: list[int] = []
@@ -4194,7 +5039,7 @@ def run_external_adapter(
         observed_signals.append(signum)
         if process is not None:
             try:
-                os.killpg(process.pid, signum)
+                _signal_process_group(process.pid, signum)
             except OSError:
                 pass
 
@@ -4334,7 +5179,6 @@ def run_external_adapter(
                 prompt_stage.flush()
                 os.fsync(prompt_stage.fileno())
                 prompt_stage.seek(0)
-            gate_config_stage = tempfile.TemporaryFile(mode="w+b")
             provider_env = dict(effective_env)
             protected_output_patterns = _protected_external_output_patterns(provider_env)
             # Orca selects the outer launch surface only. The provider process
@@ -4345,18 +5189,35 @@ def run_external_adapter(
                 ensure_ascii=False,
                 separators=(",", ":"),
             ).encode("utf-8")
-            written = gate_config_stage.write(gate_config)
-            if written is not None and int(written) != len(gate_config):
-                raise OSError("anonymous provider gate config accepted a partial write")
-            gate_config_stage.flush()
-            os.fsync(gate_config_stage.fileno())
-            gate_config_stage.seek(0)
-            gate_read_fd, gate_write_fd = os.pipe()
-            gate_env = {
-                "LC_ALL": "C",
-                "MST_EXTERNAL_EXEC_GATE_FD": str(gate_read_fd),
-                "MST_EXTERNAL_EXEC_CONFIG_FD": str(gate_config_stage.fileno()),
-            }
+            if os.name == "nt":
+                gate_dir = _base_path(base_dir) / "run" / ".external-gates"
+                _windows_secure_private_directory(gate_dir)
+                gate_id = f"{os.getpid()}-{uuid.uuid4().hex}"
+                gate_config_path = gate_dir / f"{gate_id}.config"
+                gate_control_path = gate_dir / f"{gate_id}.control"
+                _atomic_write_private_bytes(gate_config_path, gate_config)
+                _atomic_write_private_bytes(gate_control_path, b"")
+                gate_config_stage = gate_config_path
+                gate_write_fd = str(gate_control_path)
+                gate_env = {
+                    "LC_ALL": "C",
+                    "MST_EXTERNAL_EXEC_GATE_PATH": str(gate_control_path),
+                    "MST_EXTERNAL_EXEC_CONFIG_PATH": str(gate_config_path),
+                }
+            else:
+                gate_config_stage = tempfile.TemporaryFile(mode="w+b")
+                written = gate_config_stage.write(gate_config)
+                if written is not None and int(written) != len(gate_config):
+                    raise OSError("anonymous provider gate config accepted a partial write")
+                gate_config_stage.flush()
+                os.fsync(gate_config_stage.fileno())
+                gate_config_stage.seek(0)
+                gate_read_fd, gate_write_fd = os.pipe()
+                gate_env = {
+                    "LC_ALL": "C",
+                    "MST_EXTERNAL_EXEC_GATE_FD": str(gate_read_fd),
+                    "MST_EXTERNAL_EXEC_CONFIG_FD": str(gate_config_stage.fileno()),
+                }
             stdout_stage = tempfile.TemporaryFile(mode="w+b")
             stderr_stage = tempfile.TemporaryFile(mode="w+b")
             with _task_lock(base_dir, task_id):
@@ -4374,19 +5235,36 @@ def run_external_adapter(
                     raise LifecycleConflict(
                         "external provider gate requires running phase immediately before spawn"
                     )
+                popen_kwargs: dict[str, Any] = {
+                    "cwd": resolved_worktree,
+                    "stdin": prompt_stage if prompt_transport == "stdin" else subprocess.DEVNULL,
+                    "stdout": stdout_stage,
+                    "stderr": stderr_stage,
+                    "text": False,
+                    "env": gate_env,
+                    "start_new_session": True,
+                }
+                if os.name == "nt":
+                    popen_kwargs["close_fds"] = True
+                else:
+                    popen_kwargs["pass_fds"] = (gate_read_fd, gate_config_stage.fileno())
                 process = subprocess.Popen(
-                    [sys.executable, "-I", "-S", "-c", _EXTERNAL_EXEC_GATE_CODE],
-                    cwd=resolved_worktree,
-                    stdin=prompt_stage if prompt_transport == "stdin" else subprocess.DEVNULL,
-                    stdout=stdout_stage,
-                    stderr=stderr_stage,
-                    text=False,
-                    env=gate_env,
-                    pass_fds=(gate_read_fd, gate_config_stage.fileno()),
-                    start_new_session=True,
+                    [
+                        sys.executable,
+                        "-I",
+                        "-S",
+                        "-c",
+                        (
+                            _EXTERNAL_EXEC_WINDOWS_GATE_CODE
+                            if os.name == "nt"
+                            else _EXTERNAL_EXEC_GATE_CODE
+                        ),
+                    ],
+                    **popen_kwargs,
                 )
-            os.close(gate_read_fd)
-            gate_read_fd = None
+            if gate_read_fd is not None:
+                os.close(gate_read_fd)
+                gate_read_fd = None
         except OSError as exc:
             return finalize_external_attempt(
                 base_dir=base_dir,
@@ -4407,10 +5285,13 @@ def run_external_adapter(
             )
 
         provider_pid = int(process.pid)
-        try:
-            provider_pgid = int(os.getpgid(provider_pid))
-        except OSError:
+        if os.name == "nt":
             provider_pgid = provider_pid
+        else:
+            try:
+                provider_pgid = int(os.getpgid(provider_pid))
+            except OSError:
+                provider_pgid = provider_pid
         provider_start_time = _external_process_start_time(provider_pid)
         try:
             attach_external_provider_process(
@@ -4439,13 +5320,17 @@ def run_external_adapter(
                 gate_write_fd=gate_write_fd,
                 idempotency_key=f"{key}:provider-exec-release",
             )
-            os.close(gate_write_fd)
+            if isinstance(gate_write_fd, int):
+                os.close(gate_write_fd)
             gate_write_fd = None
         except LifecycleConflict as exc:
             if gate_write_fd is not None:
                 try:
-                    os.close(gate_write_fd)
-                except OSError:
+                    if isinstance(gate_write_fd, int):
+                        os.close(gate_write_fd)
+                    else:
+                        Path(gate_write_fd).unlink()
+                except (OSError, TypeError):
                     pass
                 gate_write_fd = None
             reap = _terminate_external_provider_group(
@@ -4458,7 +5343,7 @@ def run_external_adapter(
                 process.wait(timeout=_external_cancel_grace_seconds())
             except subprocess.TimeoutExpired:
                 try:
-                    os.killpg(provider_pgid, signal.SIGKILL)
+                    _signal_process_group(provider_pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
                 except ProcessLookupError:
                     pass
                 except OSError as signal_exc:
@@ -4561,7 +5446,7 @@ def run_external_adapter(
                 if not cancel_term_attempted:
                     cancel_term_attempted = True
                     try:
-                        os.killpg(provider_pgid, signal.SIGTERM)
+                        _signal_process_group(provider_pgid, signal.SIGTERM)
                         cancel_term_sent = True
                     except ProcessLookupError:
                         pass
@@ -4574,7 +5459,7 @@ def run_external_adapter(
                 ):
                     cancel_kill_attempted = True
                     try:
-                        os.killpg(provider_pgid, signal.SIGKILL)
+                        _signal_process_group(provider_pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
                         cancel_kill_sent = True
                     except ProcessLookupError:
                         pass
@@ -4593,7 +5478,7 @@ def run_external_adapter(
                 if not cancel_kill_attempted:
                     cancel_kill_attempted = True
                     try:
-                        os.killpg(provider_pgid, signal.SIGKILL)
+                        _signal_process_group(provider_pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
                         cancel_kill_sent = True
                     except ProcessLookupError:
                         pass
@@ -4755,8 +5640,11 @@ def run_external_adapter(
         for descriptor in (gate_read_fd, gate_write_fd):
             if descriptor is not None:
                 try:
-                    os.close(descriptor)
-                except OSError:
+                    if isinstance(descriptor, int):
+                        os.close(descriptor)
+                    else:
+                        Path(descriptor).unlink()
+                except (OSError, TypeError):
                     pass
         if claimed_output_fd is None:
             private_fd = private_resources.get("output_fd")
@@ -4770,8 +5658,11 @@ def run_external_adapter(
         for stage in (prompt_stage, gate_config_stage, stdout_stage, stderr_stage):
             if stage is not None:
                 try:
-                    stage.close()
-                except OSError:
+                    if isinstance(stage, (str, Path)):
+                        Path(stage).unlink()
+                    else:
+                        stage.close()
+                except (OSError, TypeError):
                     pass
         if can_install_handlers:
             for signum, previous in previous_handlers.items():
@@ -6500,7 +7391,12 @@ def _read_private_claim_token_file(base_dir: Path, path_value: str) -> tuple[str
         raise LifecycleConflict(f"claim token file is unavailable: {exc}") from exc
     if not stat.S_ISREG(file_stat.st_mode) or candidate.is_symlink():
         raise LifecycleConflict("claim token file must be a regular non-symlink file")
-    if file_stat.st_mode & 0o077:
+    if os.name == "nt":
+        if not _windows_private_acl_is_restricted(candidate.parent, directory=True):
+            raise LifecycleConflict("claim token directory ACL is not restricted")
+        if not _windows_private_acl_is_restricted(candidate, directory=False):
+            raise LifecycleConflict("claim token file ACL is not restricted")
+    elif file_stat.st_mode & 0o077:
         raise LifecycleConflict("claim token file permissions are too broad")
     try:
         token = candidate.read_text(encoding="utf-8").strip()

@@ -328,12 +328,30 @@ def _directory_open_flags() -> int:
     flags |= getattr(os, "O_DIRECTORY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0)
     return flags
+def _supports_dir_fd_persistence() -> bool:
+    """Return whether the descriptor-relative persistence backend is available."""
+    if os.name == "nt":
+        return False
+    required_dir_fd = (os.open, os.stat, os.mkdir, os.unlink, os.replace)
+    return (
+        all(function in os.supports_dir_fd for function in required_dir_fd)
+        and os.stat in os.supports_follow_symlinks
+        and bool(getattr(os, "O_DIRECTORY", 0))
+        and bool(getattr(os, "O_NOFOLLOW", 0))
+    )
+def _is_link_like(info: os.stat_result) -> bool:
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if os.name == "nt":
+        reparse_point = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+        return bool(getattr(info, "st_file_attributes", 0) & reparse_point)
+    return False
 def _assert_real_directory(path: Path, *, label: str) -> os.stat_result:
     try:
         info = os.lstat(path)
     except FileNotFoundError:
         raise
-    if stat.S_ISLNK(info.st_mode):
+    if _is_link_like(info):
         raise RootSessionCreateError(f"{label} must not be a symlink: {path}")
     if not stat.S_ISDIR(info.st_mode):
         raise RootSessionCreateError(f"{label} must be a directory: {path}")
@@ -344,6 +362,66 @@ def _open_existing_directory_path(path: Path, *, label: str) -> int:
         return os.open(path, flags)
     except OSError as exc:
         raise RootSessionCreateError(f"cannot open existing {label}: {path}: {exc}") from exc
+@dataclass(frozen=True)
+class _PortableDirectoryHandle:
+    path: Path
+    identity: tuple[int, int]
+def _portable_directory_identity(path: Path, *, label: str) -> tuple[int, int]:
+    info = _assert_real_directory(path, label=label)
+    return (int(info.st_dev), int(info.st_ino))
+def _portable_parent_handle_is_current(handle: _PortableDirectoryHandle) -> bool:
+    try:
+        return _portable_directory_identity(handle.path, label="session persistence parent") == handle.identity
+    except (FileNotFoundError, OSError, RootSessionCreateError):
+        return False
+def _open_portable_parent_directory(
+    base_dir: Path,
+    target: Path,
+    *,
+    create: bool,
+    created_dirs: list[Path] | None = None,
+) -> tuple[_PortableDirectoryHandle, Path, str]:
+    base, _target_path, parts = _secure_relative_parts(base_dir, target)
+    created = created_dirs if created_dirs is not None else []
+    try:
+        _assert_real_directory(base, label="canonical session base")
+    except FileNotFoundError:
+        if not create:
+            raise
+        try:
+            base.mkdir(mode=0o700)
+            created.append(base)
+        except FileExistsError:
+            pass
+        _assert_real_directory(base, label="canonical session base")
+
+    current_path = base
+    for component in parts[:-1]:
+        child_path = current_path / component
+        try:
+            _assert_real_directory(child_path, label="session persistence component")
+        except FileNotFoundError:
+            if not create:
+                raise
+            try:
+                child_path.mkdir(mode=0o700)
+                created.append(child_path)
+            except FileExistsError:
+                pass
+            _assert_real_directory(child_path, label="session persistence component")
+        current_path = child_path
+
+    return (
+        _PortableDirectoryHandle(
+            path=current_path,
+            identity=_portable_directory_identity(
+                current_path,
+                label="session persistence parent",
+            ),
+        ),
+        current_path,
+        parts[-1],
+    )
 def _open_canonical_base(
     base: Path,
     *,
@@ -382,7 +460,14 @@ def _open_secure_parent_directory(
     *,
     create: bool,
     created_dirs: list[Path] | None = None,
-) -> tuple[int, Path, str]:
+) -> tuple[int | _PortableDirectoryHandle, Path, str]:
+    if not _supports_dir_fd_persistence():
+        return _open_portable_parent_directory(
+            base_dir,
+            target,
+            create=create,
+            created_dirs=created_dirs,
+        )
     base, target_path, parts = _secure_relative_parts(base_dir, target)
     created = created_dirs if created_dirs is not None else []
     try:
@@ -422,7 +507,23 @@ def _open_secure_parent_directory(
     except Exception:
         os.close(current_fd)
         raise
-def _secure_parent_matches_path(base_dir: Path, parent_path: Path, parent_fd: int) -> bool:
+def _secure_parent_matches_path(
+    base_dir: Path,
+    parent_path: Path,
+    parent_fd: int | _PortableDirectoryHandle,
+) -> bool:
+    if isinstance(parent_fd, _PortableDirectoryHandle):
+        if not _portable_parent_handle_is_current(parent_fd):
+            return False
+        try:
+            fresh_handle, _fresh_path, _probe_name = _open_portable_parent_directory(
+                base_dir,
+                parent_path / ".mst-parent-probe",
+                create=False,
+            )
+        except (FileNotFoundError, OSError, RootSessionCreateError):
+            return False
+        return fresh_handle.identity == parent_fd.identity
     try:
         fresh_fd, _fresh_path, _probe_name = _open_secure_parent_directory(
             base_dir,
@@ -437,12 +538,39 @@ def _secure_parent_matches_path(base_dir: Path, parent_path: Path, parent_fd: in
         return (fresh_info.st_dev, fresh_info.st_ino) == (opened_info.st_dev, opened_info.st_ino)
     finally:
         os.close(fresh_fd)
-def _read_relative_file(parent_fd: int, filename: str) -> tuple[bool, bytes | None]:
+def _read_portable_relative_file(
+    parent_handle: _PortableDirectoryHandle,
+    filename: str,
+) -> tuple[bool, bytes | None]:
+    if not _portable_parent_handle_is_current(parent_handle):
+        raise RootSessionCreateError("session persistence parent changed during read")
+    path = parent_handle.path / filename
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False, None
+    if _is_link_like(info):
+        raise RootSessionCreateError(f"session persistence target must not be a symlink: {filename}")
+    if not stat.S_ISREG(info.st_mode):
+        raise RootSessionCreateError(f"session persistence target must be a regular file: {filename}")
+    with open(path, "rb") as handle:
+        opened_info = os.fstat(handle.fileno())
+        if _is_link_like(opened_info) or not stat.S_ISREG(opened_info.st_mode):
+            raise RootSessionCreateError(f"session persistence target must be a regular file: {filename}")
+        if (opened_info.st_dev, opened_info.st_ino) != (info.st_dev, info.st_ino):
+            raise RootSessionCreateError(f"session persistence target changed during read: {filename}")
+        return True, handle.read()
+def _read_relative_file(
+    parent_fd: int | _PortableDirectoryHandle,
+    filename: str,
+) -> tuple[bool, bytes | None]:
+    if isinstance(parent_fd, _PortableDirectoryHandle):
+        return _read_portable_relative_file(parent_fd, filename)
     try:
         info = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
     except FileNotFoundError:
         return False, None
-    if stat.S_ISLNK(info.st_mode):
+    if _is_link_like(info):
         raise RootSessionCreateError(f"session persistence target must not be a symlink: {filename}")
     if not stat.S_ISREG(info.st_mode):
         raise RootSessionCreateError(f"session persistence target must be a regular file: {filename}")
@@ -450,7 +578,7 @@ def _read_relative_file(parent_fd: int, filename: str) -> tuple[bool, bytes | No
     fd = os.open(filename, flags, dir_fd=parent_fd)
     try:
         opened_info = os.fstat(fd)
-        if not stat.S_ISREG(opened_info.st_mode):
+        if _is_link_like(opened_info) or not stat.S_ISREG(opened_info.st_mode):
             raise RootSessionCreateError(f"session persistence target must be a regular file: {filename}")
         chunks: list[bytes] = []
         while True:
@@ -493,8 +621,41 @@ def _secure_read_json_object(
             return False, None, None
         return True, _strict_json_object_from_bytes(raw, source=str(path)), raw
     finally:
-        os.close(parent_fd)
-def _write_relative_bytes(parent_fd: int, filename: str, raw: bytes) -> None:
+        if isinstance(parent_fd, int):
+            os.close(parent_fd)
+def _write_portable_relative_bytes(
+    parent_handle: _PortableDirectoryHandle,
+    filename: str,
+    raw: bytes,
+) -> None:
+    if not _portable_parent_handle_is_current(parent_handle):
+        raise RootSessionCreateError("session persistence parent changed before write")
+    tmp_name = f".{filename}.tmp.{os.getpid()}.{secrets.token_hex(8)}"
+    tmp_path = parent_handle.path / tmp_name
+    target_path = parent_handle.path / filename
+    try:
+        with open(tmp_path, "xb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if not _portable_parent_handle_is_current(parent_handle):
+            raise RootSessionCreateError("session persistence parent changed before replace")
+        os.replace(tmp_path, target_path)
+        if not _portable_parent_handle_is_current(parent_handle):
+            raise RootSessionCreateError("session persistence parent changed during commit")
+    finally:
+        try:
+            tmp_path.unlink()
+        except FileNotFoundError:
+            pass
+def _write_relative_bytes(
+    parent_fd: int | _PortableDirectoryHandle,
+    filename: str,
+    raw: bytes,
+) -> None:
+    if isinstance(parent_fd, _PortableDirectoryHandle):
+        _write_portable_relative_bytes(parent_fd, filename, raw)
+        return
     tmp_name = f".{filename}.tmp.{os.getpid()}.{secrets.token_hex(8)}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     tmp_fd = os.open(tmp_name, flags, 0o600, dir_fd=parent_fd)
@@ -514,7 +675,22 @@ def _write_relative_bytes(parent_fd: int, filename: str, raw: bytes) -> None:
             os.unlink(tmp_name, dir_fd=parent_fd)
         except FileNotFoundError:
             pass
-def _restore_relative_file(parent_fd: int, filename: str, original_bytes: bytes | None) -> None:
+def _restore_relative_file(
+    parent_fd: int | _PortableDirectoryHandle,
+    filename: str,
+    original_bytes: bytes | None,
+) -> None:
+    if isinstance(parent_fd, _PortableDirectoryHandle):
+        if original_bytes is None:
+            if not _portable_parent_handle_is_current(parent_fd):
+                raise RootSessionCreateError("session persistence parent changed before rollback")
+            try:
+                (parent_fd.path / filename).unlink()
+            except FileNotFoundError:
+                pass
+            return
+        _write_portable_relative_bytes(parent_fd, filename, original_bytes)
+        return
     if original_bytes is None:
         try:
             os.unlink(filename, dir_fd=parent_fd)
@@ -526,7 +702,7 @@ def _restore_relative_file(parent_fd: int, filename: str, original_bytes: bytes 
 @dataclass
 class _SecureJsonCommit:
     path: Path
-    parent_fd: int
+    parent_fd: int | _PortableDirectoryHandle
     filename: str
     written_bytes: bytes
     original_bytes: bytes | None
@@ -539,10 +715,11 @@ def _rollback_secure_json_commit(commit: _SecureJsonCommit) -> None:
         return
 def _close_secure_json_commits(commits: list[_SecureJsonCommit]) -> None:
     for commit in commits:
-        try:
-            os.close(commit.parent_fd)
-        except Exception:
-            pass
+        if isinstance(commit.parent_fd, int):
+            try:
+                os.close(commit.parent_fd)
+            except Exception:
+                pass
 def _secure_atomic_write_json(
     base_dir: Path,
     path: Path,
@@ -583,7 +760,8 @@ def _secure_atomic_write_json(
                 _restore_relative_file(parent_fd, filename, original_bytes)
         except Exception:
             pass
-        os.close(parent_fd)
+        if isinstance(parent_fd, int):
+            os.close(parent_fd)
         raise
 def _cleanup_owned_directories(created_dirs: list[Path]) -> None:
     for path in reversed(created_dirs):
@@ -591,7 +769,7 @@ def _cleanup_owned_directories(created_dirs: list[Path]) -> None:
             info = os.lstat(path)
         except FileNotFoundError:
             continue
-        if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+        if not stat.S_ISDIR(info.st_mode) or _is_link_like(info):
             continue
         try:
             os.rmdir(path)

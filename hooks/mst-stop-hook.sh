@@ -151,7 +151,12 @@ resolve_mst_script() {
 }
 
 resolve_hook_judge_timeout_ms() {
-  python3 - "$PROJECT_ROOT" <<'PY'
+  local platform_default_timeout_ms=500
+  case "${OSTYPE:-}" in
+    msys*|cygwin*|mingw*) platform_default_timeout_ms=2000 ;;
+  esac
+
+  MST_HOOK_DEFAULT_TIMEOUT_MS="$platform_default_timeout_ms" python3 - "$PROJECT_ROOT" <<'PY'
 import json
 import os
 import sys
@@ -191,7 +196,11 @@ for path in (
     if value is not None:
         print(value)
         raise SystemExit(0)
-print(500)
+try:
+    platform_default = int(os.environ.get("MST_HOOK_DEFAULT_TIMEOUT_MS", "500"))
+except ValueError:
+    platform_default = 500
+print(platform_default if platform_default > 0 else 500)
 PY
 }
 
@@ -354,7 +363,14 @@ PY
     exit "${MST_STOP_HOOK_TEST_JUDGE_EXIT:-0}"
   fi
   export MST_STOP_HOOK_WRAPPER=1
-  export MST_STOP_HOOK_PARENT_PPID="$PPID"
+  if [ -n "${MST_TEST_ORIGINAL_PARENT_PPID:-}" ] && [ -n "${MST_TEST_BASH_WRAPPER:-}" ]; then
+    # The Windows pytest bridge adds a Python process between the test and
+    # Git Bash. Preserve the test's original parent only for that test-only
+    # bridge; production invocations always use the real shell parent.
+    export MST_STOP_HOOK_PARENT_PPID="$MST_TEST_ORIGINAL_PARENT_PPID"
+  else
+    export MST_STOP_HOOK_PARENT_PPID="$PPID"
+  fi
   python3 "$MST_SCRIPT" hook stop judge --stdin-file "$stdin_file" --hook-timeout-ms "$HOOK_JUDGE_TIMEOUT_MS"
 ) >"$stdout_capture" 2>"$stderr_capture" &
 judge_pid="$!"

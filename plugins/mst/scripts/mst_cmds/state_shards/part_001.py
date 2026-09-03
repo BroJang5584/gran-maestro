@@ -351,12 +351,20 @@ def _atomic_json_write(path: Path, payload: dict) -> None:
         raise
 def _with_locked_json_update(path: Path, mutator, *, lock_timeout_sec: Optional[float] = None) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+", encoding="utf-8") as f:
+    # Keep the coordination handle separate from the JSON target. Windows
+    # denies replacing a file while another handle has it open, so locking the
+    # target itself makes the otherwise-atomic os.replace() fail with
+    # ``PermissionError``. A stable sidecar preserves the same cross-process
+    # serialization while allowing the target to be replaced atomically.
+    lock_path = path.with_name(f".{path.name}.lock")
+    with open(lock_path, "a+", encoding="utf-8") as lock_f:
         timeout_sec = _takeover_flock_timeout_sec() if lock_timeout_sec is None else lock_timeout_sec
-        _common._lock_exclusive_with_timeout(f, timeout_sec=timeout_sec)
+        _common._lock_exclusive_with_timeout(lock_f, timeout_sec=timeout_sec)
         try:
-            f.seek(0)
-            raw = f.read()
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                raw = ""
             try:
                 payload = json.loads(raw) if raw.strip() else {}
             except json.JSONDecodeError:
@@ -369,7 +377,7 @@ def _with_locked_json_update(path: Path, mutator, *, lock_timeout_sec: Optional[
             _atomic_json_write(path, updated)
             return updated
         finally:
-            _common._unlock(f)
+            _common._unlock(lock_f)
 def _takeover_storm_path(resource_id: str) -> Path:
     return _common.BASE_DIR / "state" / "_takeover_storm" / f"{resource_id}.json"
 def _check_takeover_storm(resource_id: str) -> None:

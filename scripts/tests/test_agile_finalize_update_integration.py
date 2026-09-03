@@ -173,7 +173,7 @@ def test_finalize_then_update_completed_e2e(finalize_update_repo: Path) -> None:
     assert update_blocked.returncode != 0
     assert f'pending_reqs=["{REQ_ID}"]' in update_blocked.stderr
     assert "active_worktrees=[" in update_blocked.stderr
-    assert str(_worktree_path(finalize_update_repo)) in update_blocked.stderr
+    assert json.dumps([str(_worktree_path(finalize_update_repo))], ensure_ascii=False) in update_blocked.stderr
     assert _read_json(_session_path(finalize_update_repo))["status"] == "active"
 
     first_finalize = _run_mst(finalize_update_repo, "agile", "finalize", AGI_ID, "--json")

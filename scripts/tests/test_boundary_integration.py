@@ -32,6 +32,8 @@ def run_hook(
     merged_env = os.environ.copy()
     merged_env.setdefault("MST_SESSION_ID", TEST_MST_SESSION_ID)
     merged_env.setdefault("MST_POLICY_HOME", str(cwd / ".gran-maestro" / "policy"))
+    if os.name == "nt":
+        merged_env.setdefault("MST_TEST_ORIGINAL_PARENT_PPID", str(os.getpid()))
     if env:
         merged_env.update(env)
     hook_payload = {**payload, "mst_session_id": merged_env["MST_SESSION_ID"]}
@@ -320,7 +322,8 @@ def test_pre_tool_hook_maps_non_retryable_boundary_violations_to_block_json(
 def test_pre_tool_hook_ignores_owner_ppid_mismatch_diagnostically(tmp_path: Path) -> None:
     req_id = "REQ-683"
     init_git_project(tmp_path)
-    write_request(tmp_path, req_id, detected_base="main", owner_ppid=1)
+    mismatched_ppid = 2**31 - 1 if os.name == "nt" else 1
+    write_request(tmp_path, req_id, detected_base="main", owner_ppid=mismatched_ppid)
 
     result = run_hook(PRE_TOOL_HOOK, tmp_path, approve_payload(req_id))
     meta_path = tmp_path / ".gran-maestro" / "worktrees" / f"{req_id}-T01.meta.json"

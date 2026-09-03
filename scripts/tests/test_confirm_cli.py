@@ -9,7 +9,7 @@ from scripts.mst_cmds import _common
 from scripts.mst_cmds import confirm
 
 
-SID = "73000000-0000-4000-8000-000000000101"
+SID = "MST-AGI-030-20260509T000000000Z-confirm01"
 
 
 def _setup_workspace(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:

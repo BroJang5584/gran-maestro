@@ -185,7 +185,7 @@ def test_req689_finalize_orphan_cleanup_update_e2e(req689_repo: Path) -> None:
     assert update_blocked.returncode != 0
     assert f'pending_reqs=["{REQ_ID}"]' in update_blocked.stderr
     assert "active_worktrees=[" in update_blocked.stderr
-    assert str(_worktree_path(req689_repo).resolve(strict=False)) in update_blocked.stderr
+    assert json.dumps([str(_worktree_path(req689_repo).resolve(strict=False))], ensure_ascii=False) in update_blocked.stderr
     assert _read_json(_session_path(req689_repo))["status"] == "active"
 
     first_finalize = _run_mst(req689_repo, "agile", "finalize", AGI_ID, "--json")

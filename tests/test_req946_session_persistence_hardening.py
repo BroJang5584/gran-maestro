@@ -340,7 +340,7 @@ def test_symlink_swap_during_commit_rolls_back_its_own_write(
 
     def _swap_then_replace(src, dst, *args, **kwargs):
         nonlocal swapped
-        if not swapped and dst == "session.json" and root_parent.is_dir():
+        if not swapped and Path(dst).name == "session.json" and root_parent.is_dir():
             swapped = True
             shutil.move(str(root_parent), str(moved))
             root_parent.symlink_to(victim, target_is_directory=True)
@@ -356,6 +356,10 @@ def test_symlink_swap_during_commit_rolls_back_its_own_write(
     assert not (moved / "session.json").exists()
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="retained dir_fd rollback is provided by the POSIX descriptor-relative backend",
+)
 def test_second_commit_swap_rolls_back_first_commit_through_retained_dir_fd(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -373,7 +377,7 @@ def test_second_commit_swap_rolls_back_first_commit_through_retained_dir_fd(
 
     def _swap_root_during_second_replace(src, dst, *args, **kwargs):
         nonlocal replace_count
-        if dst == "session.json":
+        if Path(dst).name == "session.json":
             replace_count += 1
             if replace_count == 2:
                 shutil.move(str(root_parent), str(moved))
