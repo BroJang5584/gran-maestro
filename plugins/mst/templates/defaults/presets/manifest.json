@@ -1,0 +1,170 @@
+{
+  "version": "1.0.0",
+  "categories": {
+    "provider": {
+      "label": "AI 프로바이더 조합",
+      "description": "사용할 AI 프로바이더와 모델을 설정합니다"
+    },
+    "tools": {
+      "label": "보조 도구",
+      "description": "Stitch, Playwright 등 보조 도구 활성화를 설정합니다"
+    }
+  },
+  "tiers": {
+    "performance": { "label": "성능", "description": "최고 모델, 최대 에이전트 수" },
+    "efficient": { "label": "효율", "description": "균형 잡힌 모델, 기본 에이전트 수" },
+    "budget": { "label": "절약", "description": "경량 모델, 최소 에이전트 수, 일부 기능 비활성" }
+  },
+  "presets": [
+    {
+      "id": "codex-primary-performance",
+      "name": "Codex Primary (성능)",
+      "description": "Codex를 기본 지휘/구현 런타임으로 사용하고 Claude는 opt-in으로 유지",
+      "category": "provider",
+      "wizardCategory": "codex-primary",
+      "tier": "performance",
+      "providers": ["codex", "agy"],
+      "file": "provider/codex-primary-performance.json"
+    },
+    {
+      "id": "codex-primary-efficient",
+      "name": "Codex Primary (효율)",
+      "description": "Codex 중심 기본 구성, Claude 의존 없는 균형형 설정",
+      "category": "provider",
+      "wizardCategory": "codex-primary",
+      "tier": "efficient",
+      "providers": ["codex", "agy"],
+      "file": "provider/codex-primary-efficient.json"
+    },
+    {
+      "id": "codex-primary-budget",
+      "name": "Codex Primary (절약)",
+      "description": "Codex 단일 실행 경로 중심의 경량 구성",
+      "category": "provider",
+      "wizardCategory": "codex-primary",
+      "tier": "budget",
+      "providers": ["codex"],
+      "file": "provider/codex-primary-budget.json"
+    },
+    {
+      "id": "full-team-performance",
+      "name": "Full Team (성능)",
+      "description": "Claude + Codex + AGY 전체 팀 구성, 최고 성능 모델",
+      "category": "provider",
+      "wizardCategory": "full-team",
+      "tier": "performance",
+      "providers": ["codex", "agy", "claude"],
+      "file": "provider/full-team-performance.json"
+    },
+    {
+      "id": "full-team-efficient",
+      "name": "Full Team (효율)",
+      "description": "Claude + Codex + AGY 전체 팀 구성, 균형 잡힌 모델",
+      "category": "provider",
+      "wizardCategory": "full-team",
+      "tier": "efficient",
+      "providers": ["codex", "agy", "claude"],
+      "file": "provider/full-team-efficient.json"
+    },
+    {
+      "id": "full-team-budget",
+      "name": "Full Team (절약)",
+      "description": "Claude + Codex + AGY 전체 팀 구성, 경량 모델, 최소 에이전트",
+      "category": "provider",
+      "wizardCategory": "full-team",
+      "tier": "budget",
+      "providers": ["codex", "agy", "claude"],
+      "file": "provider/full-team-budget.json"
+    },
+    {
+      "id": "claude-codex-performance",
+      "name": "Claude + Codex (성능)",
+      "description": "Claude 기본 + Codex 활용, 최고 성능 모델",
+      "category": "provider",
+      "wizardCategory": "claude-codex",
+      "tier": "performance",
+      "providers": ["codex", "claude"],
+      "file": "provider/claude-codex-performance.json"
+    },
+    {
+      "id": "claude-codex-efficient",
+      "name": "Claude + Codex (효율)",
+      "description": "Claude 기본 + Codex 활용, 균형 잡힌 모델",
+      "category": "provider",
+      "wizardCategory": "claude-codex",
+      "tier": "efficient",
+      "providers": ["codex", "claude"],
+      "file": "provider/claude-codex-efficient.json"
+    },
+    {
+      "id": "claude-codex-budget",
+      "name": "Claude + Codex (절약)",
+      "description": "Claude 기본 + Codex 활용, 경량 모델, 최소 에이전트",
+      "category": "provider",
+      "wizardCategory": "claude-codex",
+      "tier": "budget",
+      "providers": ["codex", "claude"],
+      "file": "provider/claude-codex-budget.json"
+    },
+    {
+      "id": "claude-agy-performance",
+      "name": "Claude + AGY (성능)",
+      "description": "Claude 기본 + AGY 활용, 최고 성능 모델",
+      "category": "provider",
+      "wizardCategory": "claude-agy",
+      "tier": "performance",
+      "providers": ["agy", "claude"],
+      "file": "provider/claude-agy-performance.json"
+    },
+    {
+      "id": "claude-agy-efficient",
+      "name": "Claude + AGY (효율)",
+      "description": "Claude 기본 + AGY 활용, 균형 잡힌 모델",
+      "category": "provider",
+      "wizardCategory": "claude-agy",
+      "tier": "efficient",
+      "providers": ["agy", "claude"],
+      "file": "provider/claude-agy-efficient.json"
+    },
+    {
+      "id": "claude-agy-budget",
+      "name": "Claude + AGY (절약)",
+      "description": "Claude 기본 + AGY 활용, 경량 모델, 최소 에이전트",
+      "category": "provider",
+      "wizardCategory": "claude-agy",
+      "tier": "budget",
+      "providers": ["agy", "claude"],
+      "file": "provider/claude-agy-budget.json"
+    },
+    {
+      "id": "claude-only-performance",
+      "name": "Claude Only (성능)",
+      "description": "Claude 단독 사용, 최고 성능 모델",
+      "category": "provider",
+      "wizardCategory": "claude",
+      "tier": "performance",
+      "providers": ["claude"],
+      "file": "provider/claude-only-performance.json"
+    },
+    {
+      "id": "claude-only-efficient",
+      "name": "Claude Only (효율)",
+      "description": "Claude 단독 사용, 균형 잡힌 모델",
+      "category": "provider",
+      "wizardCategory": "claude",
+      "tier": "efficient",
+      "providers": ["claude"],
+      "file": "provider/claude-only-efficient.json"
+    },
+    {
+      "id": "claude-only-budget",
+      "name": "Claude Only (절약)",
+      "description": "Claude 단독 사용, 경량 모델, 최소 에이전트",
+      "category": "provider",
+      "wizardCategory": "claude",
+      "tier": "budget",
+      "providers": ["claude"],
+      "file": "provider/claude-only-budget.json"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "name": "gran-maestro",
+  "version": "0.65.2",
+  "description": "Gran Maestro — AI orchestration plugin for Claude Code",
+  "main": "src/server.ts",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/myrtlepn/gran-maestro.git"
+  },
+  "keywords": [
+    "claude-code",
+    "plugin",
+    "orchestration",
+    "pm",
+    "ai-agents"
+  ],
+  "author": "myrtlepn",
+  "license": "SEE LICENSE IN LICENSE",
+  "scripts": {
+    "test": "node --test tests/smoke.test.mjs",
+    "sync:local": "bash scripts/sync-local.sh"
+  },
+  "dependencies": {
+    "@google/stitch-sdk": "^0.0.3"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  }
+}

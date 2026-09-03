@@ -1,0 +1,407 @@
+{
+  "request_id": "REQ-821",
+  "task_id": "T03",
+  "plan_id": "PLN-648",
+  "objective_id": "AGI-030",
+  "sprint": "S17",
+  "dod_id": "DOD-008",
+  "pac_ids": [
+    "PAC-1",
+    "PAC-2",
+    "PAC-3",
+    "PAC-4",
+    "PAC-5",
+    "PAC-6",
+    "PAC-7",
+    "PAC-8",
+    "PAC-9",
+    "PAC-10",
+    "PAC-11"
+  ],
+  "checked_at_utc": "2026-05-05T19:37:39Z",
+  "worktree": "/Users/brandev/mygit/gran-maestro/.gran-maestro/worktrees/AGI-030/REQ-821/t03",
+  "branch": "gran-maestro/master/AGI-030/REQ-821-T03",
+  "head": "f7c0fd34081542e92f7fa6a01c835ba7bed3ec69",
+  "overall_status": "PASS",
+  "verdict_summary": "DOD-008 owner_pid diagnostic-only final validation passed on the integration head, including exact spec-listed DOD-011~DOD-014 wrapper regression commands and current equivalent suites.",
+  "dod008_identity_boundary": {
+    "canonical_identity": [
+      "MST_SESSION_ID",
+      "mst_session_id"
+    ],
+    "diagnostic_only_fields": [
+      "owner_pid",
+      "owner_ppid",
+      "owner_session_id",
+      "hook session_id",
+      "snapshot sessionId",
+      "MST_STATE_PPID"
+    ],
+    "forbidden_roles_for_owner_pid": [
+      "canonical identity source",
+      "fallback",
+      "alias",
+      "migration source",
+      "recover target",
+      "continuation policy key",
+      "takeover trigger"
+    ],
+    "owner_pid_role": "process lock liveness diagnostic-only",
+    "read_only_lock_diagnostic": true,
+    "no_identity_fallback": true,
+    "no_core": true,
+    "hook_sync_required": false,
+    "hook_sync_evidence": "T03 evidence refresh made no production/doc/hook changes; no hook source-of-truth synchronization was required."
+  },
+  "pac_coverage": [
+    {
+      "pac_id": "PAC-1",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-009",
+        "AC-013"
+      ],
+      "status": "PASS",
+      "text": "owner_pid remains stale/history/result lock holder process liveness diagnostic payload only; it is not an MST_SESSION_ID/mst_session_id source, fallback, alias, migration requirement, or takeover trigger.",
+      "evidence": "DOD-008 targeted suite and DOD-007 regression passed; owner_pid is asserted as diagnostic-only, not a canonical identity source/fallback/alias/migration/takeover trigger."
+    },
+    {
+      "pac_id": "PAC-2",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-009",
+        "AC-011",
+        "AC-013"
+      ],
+      "status": "PASS",
+      "text": "state snapshot, history ledger, recover bundle, skill dispatch envelope, and continuation policy keys use canonical MST_SESSION_ID/mst_session_id only, without reading/promoting owner_pid.",
+      "evidence": "Targeted test asserts no legacy identity artifacts or policy heads are created; DOD-006/009/011 regressions preserve canonical mst_session_id flow."
+    },
+    {
+      "pac_id": "PAC-3",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-009",
+        "AC-011",
+        "AC-013"
+      ],
+      "status": "PASS",
+      "text": "legacy/process values owner_pid, owner_ppid, owner_session_id, hook session_id, snapshot sessionId, and MST_STATE_PPID do not override, repair, merge, or persist over canonical mst_session_id.",
+      "evidence": "Targeted test fixture combines owner_pid, session_id, and owner_session_id while preserving canonical mst_session_id and rejecting legacy artifact creation."
+    },
+    {
+      "pac_id": "PAC-4",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-009",
+        "AC-010",
+        "AC-013"
+      ],
+      "status": "PASS",
+      "text": "stale lock diagnosis is read-only and does not create/modify state, session, history, or recover artifacts or perform lock takeover from owner_pid.",
+      "evidence": "Targeted stale candidate test hashes history.head, policy mirror head, and owner.json before/after; hashes are unchanged."
+    },
+    {
+      "pac_id": "PAC-5",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-009",
+        "AC-010",
+        "AC-013"
+      ],
+      "status": "PASS",
+      "text": "lock diagnostic payload may expose lock_path, owner_pid, owner_status, and stale reason, but identity evidence separates those from mst_session_id.",
+      "evidence": "Evidence and tests separate lock_path/process-liveness diagnostics from canonical mst_session_id identity; owner_pid is not promoted into identity payload."
+    },
+    {
+      "pac_id": "PAC-6",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-009",
+        "AC-011",
+        "AC-013"
+      ],
+      "status": "PASS",
+      "text": "recover/resume docs and skill contracts classify owner_pid as diagnostic-only and carry forward the same canonical MST_SESSION_ID/mst_session_id context.",
+      "evidence": "Recover and docs contract tests pass and require diagnostic-only wording for owner_pid."
+    },
+    {
+      "pac_id": "PAC-7",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-009",
+        "AC-011",
+        "AC-013"
+      ],
+      "status": "PASS",
+      "text": "hook hot path and pre-tool-use/stop diagnostics do not use process lock owner metadata as canonical session selector.",
+      "evidence": "Hook source assertions pass for hooks/lib/pre_tool_use_fast.py and hooks/mst-pre-tool-use.sh: owner_pid/process lock owner metadata is not a session selector."
+    },
+    {
+      "pac_id": "PAC-8",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-009",
+        "AC-013"
+      ],
+      "status": "PASS",
+      "text": "DOD-008 targeted regression proves owner_pid does not derive .gran-maestro/state/{owner_pid} or .gran-maestro/sessions/{owner_pid} paths.",
+      "evidence": "Targeted regression asserts .gran-maestro/state/{owner_pid}, .gran-maestro/sessions/{owner_pid}, and legacy session paths do not exist after diagnosis."
+    },
+    {
+      "pac_id": "PAC-9",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-009",
+        "AC-010",
+        "AC-013"
+      ],
+      "status": "PASS",
+      "text": "DOD-008 targeted/stale lock tests prove owner_pid liveness checks preserve existing lock file, canonical history head, and policy mirror head.",
+      "evidence": "Targeted regression preserves canonical history.head, mirror head, and lock owner file while stale diagnostic remains read-only."
+    },
+    {
+      "pac_id": "PAC-10",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-011",
+        "AC-012"
+      ],
+      "status": "PASS",
+      "text": "prior DOD regressions plus npm test, npx tsc --noEmit, and git diff --check pass on the integration head.",
+      "evidence": "Exact spec-listed DOD-011~DOD-014 wrapper regression commands, available DOD-015~DOD-017 suites, npm test, npx tsc --noEmit, and git diff --check passed."
+    },
+    {
+      "pac_id": "PAC-11",
+      "grade": "MUST",
+      "mapped_ac_ids": [
+        "AC-013"
+      ],
+      "status": "PASS",
+      "text": "final evidence artifacts record PAC/AC coverage, command evidence, owner_pid diagnostic-only evidence, no identity fallback evidence, read-only lock diagnostic evidence, no-core provenance, and S17 DOD-008 objective reference.",
+      "evidence": "coverage-matrix.json, coverage-matrix.md, evidence-ledger.md, and verification-report.md were refreshed for REQ-821 / PLN-648 / AGI-030 / DOD-008."
+    }
+  ],
+  "ac_coverage": [
+    {
+      "ac_id": "AC-009",
+      "status": "PASS",
+      "evidence": "DOD-008 targeted suite passed: 4 PASS lines covering owner_pid diagnostic-only, no legacy identity paths, read-only stale lock preservation, recover docs, and hook boundary assertions."
+    },
+    {
+      "ac_id": "AC-010",
+      "status": "PASS",
+      "evidence": "tests/test_agile_stale_lock_diagnostics.py passed and preserves live/missing/inconclusive/unknown/stale/scope-mismatch/ledger-mismatch diagnostic categories without artifact mutation."
+    },
+    {
+      "ac_id": "AC-011",
+      "status": "PASS",
+      "evidence": "DOD-006, DOD-007, DOD-009, exact spec-listed DOD-011~DOD-014 wrapper suites, and DOD-015~DOD-017 regressions passed. The DOD-011~DOD-014 wrappers delegate to the current regression files while preserving the approved spec command surface."
+    },
+    {
+      "ac_id": "AC-012",
+      "status": "PASS",
+      "evidence": "npm test, npx tsc --noEmit, and git diff --check passed."
+    },
+    {
+      "ac_id": "AC-013",
+      "status": "PASS",
+      "evidence": "Final evidence artifacts record REQ-821, PLN-648, AGI-030, DOD-008, PAC-1..PAC-11, command evidence, owner_pid diagnostic-only, read-only lock diagnostic, no identity fallback, and no-core provenance."
+    }
+  ],
+  "commands": [
+    {
+      "id": "CMD-001",
+      "ac_pac": "AC-009, PAC-1~PAC-9",
+      "command": "python3 tests/test_dod008_owner_pid_diagnostic_only_contract.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "4 PASS lines: legacy identity artifact non-creation, read-only stale candidate/head preservation, recover docs diagnostic-only, hook source no owner_pid session selector."
+    },
+    {
+      "id": "CMD-002",
+      "ac_pac": "AC-010, PAC-4, PAC-5, PAC-9",
+      "command": "python3 tests/test_agile_stale_lock_diagnostics.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "stale lock diagnostics regression passed across live/missing/inconclusive/unknown/stale/scope/ledger branches."
+    },
+    {
+      "id": "CMD-003",
+      "ac_pac": "AC-011, PAC-6",
+      "command": "python3 tests/test_dod006_recover_contract_docs.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "recover/resume contract docs passed."
+    },
+    {
+      "id": "CMD-004",
+      "ac_pac": "AC-011, PAC-1, PAC-3",
+      "command": "python3 tests/test_dod007_owner_pid_diagnostic_only.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "owner_pid diagnostic-only regression passed."
+    },
+    {
+      "id": "CMD-005",
+      "ac_pac": "AC-011, PAC-2, PAC-3",
+      "command": "python3 tests/test_dod007_contract_docs.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "canonical identity boundary docs passed."
+    },
+    {
+      "id": "CMD-006",
+      "ac_pac": "AC-011, PAC-2, PAC-3",
+      "command": "python3 tests/test_dod009_contract_docs.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "session identity glossary and canonical state/history/recover terms passed."
+    },
+    {
+      "id": "CMD-007",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "python3 tests/test_dod011_continuation_contract.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "Exact spec-listed DOD-011 wrapper passed and delegates to tests/test_dod011_rehydration_contract.py; 6 PASS lines preserve continuation/rehydration and legacy identity non-fallback coverage."
+    },
+    {
+      "id": "CMD-008",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "PYTHONPATH=\"$PWD\" python3 tests/test_dod011_rehydration_contract.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "6 PASS lines for resume checkpoint, child dispatch, compaction rehydration, stop hook continuation, stale mismatch, and legacy identity non-fallback."
+    },
+    {
+      "id": "CMD-009",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "python3 tests/test_dod012_auto_true_continuation_contract.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "Exact spec-listed DOD-012 wrapper passed and delegates to tests/test_dod012_auto_continuation_contract.py; 7 PASS lines preserve auto continuation policy and retry circuit scoping coverage."
+    },
+    {
+      "id": "CMD-010",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "PYTHONPATH=\"$PWD\" python3 tests/test_dod012_auto_continuation_contract.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "7 PASS lines for auto continuation policy, recoverable issue continuation, blocker/security guards, action classification, and retry circuit scoping."
+    },
+    {
+      "id": "CMD-011",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "python3 tests/test_dod013_state_contract_validation.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "Exact spec-listed DOD-013 wrapper passed and delegates to tests/test_dod013_state_contract_validator.py; 6 PASS lines preserve state/history/recover/dispatch validation coverage."
+    },
+    {
+      "id": "CMD-012",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "PYTHONPATH=\"$PWD\" python3 tests/test_dod013_state_contract_validator.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "6 PASS lines for snapshot/history/recover/dispatch contracts and failure shape/partial write state inconsistency."
+    },
+    {
+      "id": "CMD-013",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "python3 tests/test_dod014_history_snapshot_consistency.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "Exact spec-listed DOD-014 wrapper passed and delegates to tests/test_dod014_ledger_projection_contract.py; 8 PASS lines preserve ledger/snapshot projection consistency coverage."
+    },
+    {
+      "id": "CMD-014",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "PYTHONPATH=\"$PWD\" python3 tests/test_dod014_ledger_projection_contract.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "8 PASS lines for snapshot projection, ledger head mismatch, replay mismatch, state inconsistency, recursive guard, circuit breaker, hook enforcement, and recover mismatch."
+    },
+    {
+      "id": "CMD-015",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "PYTHONPATH=\"$PWD\" python3 tests/test_dod015_external_control_surface_contract.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "5 PASS lines including child dispatch, heartbeat policy preservation, context mismatch, core rehydration order, and no Claude Code core modification."
+    },
+    {
+      "id": "CMD-016",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "PYTHONPATH=\"$PWD\" python3 tests/test_dod016_transition_graph_contract.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "6 PASS lines for transition graph artifact/schema/validator/on_reject/hook boundary/generated view drift."
+    },
+    {
+      "id": "CMD-017",
+      "ac_pac": "AC-011, PAC-10",
+      "command": "PYTHONPATH=\"$PWD\" python3 tests/test_dod017_execution_flow_projection_contract.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "20 PASS lines for execution-flow projection, provenance, stale read-only behavior, hot path, handoff, graph separation, and no-core."
+    },
+    {
+      "id": "CMD-018",
+      "ac_pac": "AC-012, PAC-10",
+      "command": "npm test",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "node --test tests/smoke.test.mjs: 1 pass, 0 fail."
+    },
+    {
+      "id": "CMD-019",
+      "ac_pac": "AC-012, PAC-10",
+      "command": "npx tsc --noEmit",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "No TypeScript errors; exit 0."
+    },
+    {
+      "id": "CMD-020",
+      "ac_pac": "AC-012, PAC-10",
+      "command": "git diff --check",
+      "status": "PASS",
+      "exit_code": 0,
+      "actual_summary": "No whitespace errors before evidence refresh; final gate rerun after evidence write is recorded separately."
+    }
+  ],
+  "changed_files": {
+    "evidence_artifacts": [
+      "coverage-matrix.json",
+      "coverage-matrix.md",
+      "evidence-ledger.md",
+      "verification-report.md"
+    ],
+    "pre_evidence_branch_changes": [
+      "tests/test_dod008_owner_pid_diagnostic_only_contract.py"
+    ],
+    "forbidden_core_prefixes": [
+      "src/claude-code-core/",
+      "packages/claude-code-core/",
+      "vendor/claude-code/"
+    ],
+    "no_core_provenance": "Changed files are evidence artifacts, the DOD-008 targeted regression, and DOD-011~DOD-014 wrapper regression files; no changed path is under forbidden Claude Code core prefixes. DOD-015 and DOD-017 no-core regressions passed.",
+    "wrapper_regression_files": [
+      "tests/test_dod011_continuation_contract.py",
+      "tests/test_dod012_auto_true_continuation_contract.py",
+      "tests/test_dod013_state_contract_validation.py",
+      "tests/test_dod014_history_snapshot_consistency.py"
+    ]
+  },
+  "sentinels_required": [
+    "REQ-821",
+    "PLN-648",
+    "DOD-008",
+    "PAC-11",
+    "owner_pid",
+    "diagnostic-only",
+    "read-only",
+    "no-core"
+  ]
+}

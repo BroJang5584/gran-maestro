@@ -1,0 +1,26 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "gran-maestro",
+  "description": "AI 오케스트레이션의 그랜드마스터 — PM이 코드를 쓰지 않고 AI 에이전트를 지휘하여 개발",
+  "owner": {
+    "name": "bran.dev"
+  },
+  "plugins": [
+    {
+      "name": "mst",
+      "description": "AI 오케스트레이션의 그랜드마스터 — PM이 코드를 쓰지 않고 AI 에이전트를 지휘하여 개발",
+      "version": "0.65.2",
+      "author": {
+        "name": "bran.dev"
+      },
+      "source": "./",
+      "category": "productivity",
+      "homepage": "https://github.com/myrtlepn/gran-maestro",
+      "tags": [
+        "orchestration",
+        "ai-agents",
+        "claude-code"
+      ]
+    }
+  ]
+}
