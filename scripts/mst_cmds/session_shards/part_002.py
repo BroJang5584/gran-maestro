@@ -447,6 +447,9 @@ def _session_identity_error_code(exc: Exception) -> str:
     explicit_code = getattr(exc, "code", None)
     if isinstance(explicit_code, str) and explicit_code:
         return explicit_code
+    explicit_reason = getattr(exc, "reason", None)
+    if isinstance(explicit_reason, str) and explicit_reason:
+        return explicit_reason
     text = str(exc)
     if "mismatch" in text or "conflict" in text:
         return "mst_session_id_mismatch"

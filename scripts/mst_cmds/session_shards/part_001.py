@@ -55,7 +55,9 @@ class MstSessionIdValidationError(ValueError):
         super().__init__(f"invalid structured mst_session_id: {reason}")
         self.reason = reason
 class RootSessionCreateError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, reason: str = "session_persistence_error"):
+        super().__init__(message)
+        self.reason = reason
 @dataclass(frozen=True)
 class StructuredMstSessionId:
     mst_session_id: str
@@ -352,7 +354,8 @@ def _assert_real_directory(path: Path, *, label: str) -> os.stat_result:
     except FileNotFoundError:
         raise
     if _is_link_like(info):
-        raise RootSessionCreateError(f"{label} must not be a symlink: {path}")
+        reason = "canonical_state_root_is_symlink" if label == "canonical session base" else "session_persistence_symlink"
+        raise RootSessionCreateError(f"{label} must not be a symlink: {path}", reason=reason)
     if not stat.S_ISDIR(info.st_mode):
         raise RootSessionCreateError(f"{label} must be a directory: {path}")
     return info

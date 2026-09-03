@@ -29,6 +29,16 @@ else:
 BASE_DIR_NAME = ".gran-maestro"
 BASE_DIR: Path = None
 _MST_SESSION_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+class CanonicalStateRootError(ValueError):
+    """A project state root cannot be safely resolved or used."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 def set_base_dir(base_dir: Path | None) -> Path | None:
     global BASE_DIR
     BASE_DIR = base_dir
@@ -40,15 +50,55 @@ def _scripts_dir() -> Path:
     return _plugin_root() / "scripts"
 def _mst_script_path() -> Path:
     return _scripts_dir() / "mst.py"
+
+
+def project_root_from_cwd(start: Path = None) -> Path:
+    """Resolve the Git project root without depending on the caller's depth."""
+    current = Path(start or Path.cwd()).expanduser().absolute()
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=current,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        result = None
+    if result is not None and result.returncode == 0 and result.stdout.strip():
+        return Path(result.stdout.strip()).absolute()
+    return current
+
+
+def _assert_canonical_state_root(base_dir: Path) -> Path:
+    candidate = Path(base_dir)
+    if candidate.is_symlink():
+        raise CanonicalStateRootError(
+            "canonical_state_root_is_symlink",
+            f"canonical state root must not be a symlink: {candidate}",
+        )
+    if candidate.exists() and not candidate.is_dir():
+        raise CanonicalStateRootError(
+            "canonical_state_root_not_directory",
+            f"canonical state root must be a directory: {candidate}",
+        )
+    return candidate
+
+
 def find_base_dir(start: Path = None) -> Path:
-    """Walk up from start (or cwd) to find .gran-maestro/"""
-    if start is None:
-        start = Path.cwd()
-    current = start.resolve()
+    """Find the canonical state directory at the Git project root."""
+    project_root = project_root_from_cwd(start)
+    candidate = project_root / _base_dir_name()
+    if candidate.is_dir() or candidate.is_symlink():
+        return _assert_canonical_state_root(candidate)
+
+    # Preserve support for callers that provide a non-Git temporary fixture.
+    current = Path(start or Path.cwd()).expanduser().absolute()
     while True:
-        candidate = current / ".gran-maestro"
-        if candidate.is_dir():
-            return candidate
+        fallback = current / _base_dir_name()
+        if fallback.is_dir() or fallback.is_symlink():
+            return _assert_canonical_state_root(fallback)
         parent = current.parent
         if parent == current:
             print("Error: .gran-maestro/ directory not found in any ancestor directory.", file=sys.stderr)
@@ -86,7 +136,7 @@ def _base_dir_name() -> str:
 def base_dir_from_project(project_root: Path) -> Path:
     return project_root / _base_dir_name()
 def cwd_base_dir() -> Path:
-    return Path.cwd().resolve() / _base_dir_name()
+    return project_root_from_cwd() / _base_dir_name()
 RUNTIME_ROOT_POINTER_FIELDS = (
     "canonical_runtime_root",
     "runtime_metadata_root",
