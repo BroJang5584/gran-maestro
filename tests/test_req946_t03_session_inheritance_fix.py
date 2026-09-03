@@ -51,8 +51,8 @@ def test_sid_only_inheritance():
     assert ctx["schema_version"] == 1
 
 
-def test_context_only_inheritance():
-    """REQ-946 T03 R2: Validate context-only inheritance without MST_SESSION_ID."""
+def test_context_only_inheritance_rejected():
+    """Context-only identity must not replace the canonical environment SID."""
     context_data = {
         "schema_version": 1,
         "mst_session_id": TEST_SESSION_ID,
@@ -60,14 +60,8 @@ def test_context_only_inheritance():
     }
     os.environ["MST_CONTEXT_JSON"] = json.dumps(context_data)
 
-    child_env = session_mod.child_env_with_required_session_context()
-
-    assert child_env["MST_SESSION_ID"] == TEST_SESSION_ID
-    assert "MST_CONTEXT_JSON" in child_env
-
-    ctx = json.loads(child_env["MST_CONTEXT_JSON"])
-    assert ctx["mst_session_id"] == TEST_SESSION_ID
-    assert ctx["root_mst_id"] == TEST_ROOT_ID
+    with pytest.raises(ValueError, match="missing MST_SESSION_ID"):
+        session_mod.child_env_with_required_session_context()
 
 
 def test_both_source_consistency_success():

@@ -123,7 +123,7 @@ def test_exact_inherited_sid_is_persisted_and_reused(
     assert all(OTHER_SID not in path for path in files)
 
 
-def test_child_preserves_valid_context_only_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_child_rejects_context_only_authority(monkeypatch: pytest.MonkeyPatch) -> None:
     from scripts.mst_cmds import session
 
     for key in ("MST_SESSION_ID", "MST_HOOK_STDIN_RAW"):
@@ -140,12 +140,8 @@ def test_child_preserves_valid_context_only_authority(monkeypatch: pytest.Monkey
         ),
     )
 
-    child_env = session.child_env_with_required_session_context()
-
-    assert child_env["MST_SESSION_ID"] == SID
-    child_context = json.loads(child_env["MST_CONTEXT_JSON"])
-    assert child_context["mst_session_id"] == SID
-    assert child_context["preserved"] == "context-only"
+    with pytest.raises(ValueError, match="missing MST_SESSION_ID"):
+        session.child_env_with_required_session_context()
 
 
 @pytest.mark.parametrize("source", ["hook", "stdin"])

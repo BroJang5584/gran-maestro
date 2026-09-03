@@ -211,14 +211,10 @@ def _assert_session_identity_contract(workspace: Path, policy_home: Path, mst_se
     assert json.loads(env_only.stdout)["mst_session_id"] == mst_session_id
 
     context_only = _run_required_session_context(workspace, policy_home, payload=_identity_payload(mst_session_id))
-    assert context_only.returncode == 0, (
-        "session stage: valid structured context-only authority should preserve the canonical ID: "
-        + context_only.stdout
-        + context_only.stderr
-    )
+    assert context_only.returncode != 0, "session stage: context-only identity must fail closed"
     context_payload = json.loads(context_only.stdout)
-    assert context_payload["mst_session_id"] == mst_session_id
-    assert context_payload["context"]["mst_session_id"] == mst_session_id
+    assert context_payload["status"] == "error"
+    assert "missing MST_SESSION_ID" in context_payload["message"]
 
     legacy_only = _run_required_session_context(
         workspace,

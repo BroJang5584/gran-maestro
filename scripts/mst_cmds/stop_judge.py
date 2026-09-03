@@ -632,11 +632,15 @@ def collect_stop_judge_context(
             "status": snapshot_status,
         }
 
-    active_artifact, owner_ppid_only = _scan_active_artifacts(project_root, canonical_session_id)
-    if active_artifact:
-        context["signals"]["active_workflow_session"] = True
-    if owner_ppid_only:
-        context["signals"]["owner_ppid_only_ignored"] = True
+    # The canonical per-session state already proves an active workflow. Avoid
+    # rescanning every request/plan artifact on the latency-sensitive hook
+    # path; retain the scan only for legacy/artifact-only recovery cases.
+    if not (state_payload and state_payload.get("workflow_active") is True):
+        active_artifact, owner_ppid_only = _scan_active_artifacts(project_root, canonical_session_id)
+        if active_artifact:
+            context["signals"]["active_workflow_session"] = True
+        if owner_ppid_only:
+            context["signals"]["owner_ppid_only_ignored"] = True
 
     next_action = _queued_next_action(payload_dict, state_payload)
     if next_action:
@@ -703,7 +707,7 @@ def _workflow_reason(diagnostics: Mapping[str, Any], next_action: Mapping[str, A
             skill = _safe_text(next_action.get("expected_skill") or next_action.get("skill"))
             source = _safe_text(next_action.get("source_id") or next_action.get("source"))
             if skill:
-                reason += f". Suggested next skill: {skill}"
+                reason += f". Suggested next action skill: {skill}"
             if source:
                 reason += f" from {source}"
     return reason
@@ -727,7 +731,12 @@ def _append_continuation_history_side_effects(
         "mst_session_id": canonical_session_id,
         "history_head": history_head,
         "decision_source": "stop_judge",
+        "external_control_surface": "hook",
+        "new_session_fallback": False,
     }
+    hook_boundary = _safe_text(payload.get("hook_event_name"))
+    if hook_boundary:
+        base_event["hook_boundary"] = hook_boundary
     if classification:
         side_effects.append(
             {
@@ -789,6 +798,7 @@ def _append_continuation_history_side_effects(
                     "event_type": "terminal.critical_blocker",
                     "type": "terminal.critical_blocker",
                     "critical_blocker": blocker,
+                    "user_wait_transition": "terminal.user_wait",
                     "next_action": deepcopy(dict(next_action or {})) if next_action else None,
                 },
             }

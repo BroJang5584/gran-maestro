@@ -14,6 +14,13 @@ if __package__ in (None, ""):
     if str(_REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(_REPO_ROOT))
 
+# Stop hooks have a sub-500ms startup budget. Avoid importing the complete
+# command registry for this latency-sensitive, read-only judge invocation.
+if sys.argv[1:4] == ["hook", "stop", "judge"]:
+    from scripts.mst_hook_stop_judge import main as _fast_stop_judge_main
+
+    raise SystemExit(_fast_stop_judge_main(sys.argv[4:]))
+
 from scripts.mst_cmds import DISPATCH, build_parser, set_base_dir
 from scripts.mst_cmds import _common
 from scripts.mst_cmds import session as session_cmds

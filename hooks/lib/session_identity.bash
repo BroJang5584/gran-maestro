@@ -135,7 +135,7 @@ mst_resolve_canonical_mst_session_id() {
         ;;
       require-env-for-stdin)
         mst_set_session_identity_diagnostic_json "false" "missing_inherited_env_for_structured_stdin" "emit_diagnostic_no_mutation" "" "" "hook_boundary_stdin_without_env" "$env_present" "$env_valid" "$env_raw" "$stdin_present" "$stdin_valid" "$stdin_raw_id"
-        printf '[%s] diagnostic: structured hook stdin mst_session_id ignored without inherited MST_SESSION_ID.\n' "$hook_name" >&2
+        printf '[%s] diagnostic: missing canonical parent MST_SESSION_ID/mst_session_id; structured hook stdin mst_session_id ignored without inherited MST_SESSION_ID.\n' "$hook_name" >&2
         return 2
         ;;
     esac
@@ -143,7 +143,7 @@ mst_resolve_canonical_mst_session_id() {
 
   if [ -n "$legacy_session_id" ]; then
     mst_set_session_identity_diagnostic_json "false" "legacy_identity_not_canonical_source" "emit_diagnostic_no_mutation" "" "" "hook_boundary_legacy_only" "$env_present" "$env_valid" "$env_raw" "$stdin_present" "$stdin_valid" "$stdin_raw_id"
-    printf '[%s] diagnostic: legacy session_id ignored without canonical MST_SESSION_ID/mst_session_id; no hook identity mutation.\n' "$hook_name" >&2
+    printf '[%s] diagnostic: missing canonical parent MST_SESSION_ID/mst_session_id; legacy session_id ignored; no hook identity mutation.\n' "$hook_name" >&2
     return 2
   fi
 

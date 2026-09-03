@@ -120,7 +120,7 @@ if [ "$MST_SESSION_RESOLUTION_STATUS" -eq 1 ]; then
   exit 1
 fi
 if [ "$MST_SESSION_RESOLUTION_STATUS" -ne 0 ]; then
-  emit_approve_json_without_marker "missing canonical MST_SESSION_ID; stop hook fail-open without mutation"
+  emit_approve_json_without_marker "no-mst-session: missing canonical MST_SESSION_ID; stop hook fail-open without mutation"
   exit 0
 fi
 export MST_SESSION_ID="$MST_CANONICAL_SESSION_ID"

@@ -365,7 +365,10 @@ def child_env_with_required_session_context() -> dict[str, str]:
     env_value = canonical_session_id_from_env()
     payload_identity = _context_session_identity_from_env()
     payload_value = str(payload_identity["mst_session_id"]) if payload_identity else None
-    if not env_value and not payload_value:
+    # A structured context is an integrity check and transport payload, not an
+    # authority that can replace the parent's canonical environment identity.
+    # Native/external children must fail closed if the full SID was not bound.
+    if not env_value:
         raise ValueError("missing MST_SESSION_ID")
 
     if env_value and payload_value and env_value != payload_value:
